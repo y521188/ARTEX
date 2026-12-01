@@ -8,7 +8,9 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
+import tempfile
 from threading import Thread
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
@@ -17,12 +19,13 @@ from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
 
-VERSION = (0, 1, 0)
+VERSION = (0, 2, 0)
 REPOSITORY = "y521188/ARTEX"
 RELEASE_PAGE = f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=30"
-PACKAGE_NAME = "ARTEX-Review-Windows.zip"
+FROZEN = getattr(sys, "frozen", False)
+PACKAGE_NAME = "ARTEX-Review-Windows.exe" if FROZEN else "ARTEX-Review-Windows.zip"
 DATA = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "ARTEX Review"
-APP = Path(__file__).resolve()
+APP = Path(sys.executable if FROZEN else __file__).resolve()
 
 
 def request(url, *, payload=None, key=None, limit=2_000_000):
@@ -88,14 +91,52 @@ def available_update(releases):
 
 def download_update(update):
     _, url, digest = update
-    archive = request(url, limit=5_000_000)
+    archive = request(url, limit=40_000_000 if FROZEN else 5_000_000)
     if hashlib.sha256(archive).hexdigest() != digest:
         raise ValueError("更新包的校验值不匹配。")
+    if FROZEN:
+        if not archive.startswith(b"MZ"):
+            raise ValueError("更新包不是 Windows 可执行文件。")
+        return archive
     with ZipFile(io.BytesIO(archive)) as bundle:
         entry = bundle.getinfo("app.py")
         if entry.file_size > 500_000:
             raise ValueError("更新文件超出大小限制。")
         return bundle.read(entry)
+
+
+def install_executable_update(content, app_path=APP, data_path=DATA):
+    # The running EXE is locked. A detached process replaces it after exit.
+    powershell = Path(os.environ["SystemRoot"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    with tempfile.NamedTemporaryFile(dir=app_path.parent, prefix=".artex-review-", suffix=".pending", delete=False) as file:
+        pending = Path(file.name)
+        file.write(content)
+    env = os.environ.copy()
+    env.update(ARTEX_REVIEW_PENDING=str(pending), ARTEX_REVIEW_EXECUTABLE=str(app_path),
+               ARTEX_REVIEW_UPDATE_ERROR=str(data_path / "update-error.txt"))
+    command = """
+        $ErrorActionPreference = 'Stop'
+        $pending = $env:ARTEX_REVIEW_PENDING
+        $backup = $pending + '.backup'
+        for ($attempt = 0; $attempt -lt 80; $attempt++) {
+            try {
+                [IO.File]::Replace($pending, $env:ARTEX_REVIEW_EXECUTABLE, $backup)
+                Remove-Item -LiteralPath $backup -ErrorAction SilentlyContinue
+                exit 0
+            } catch {
+                Start-Sleep -Milliseconds 250
+            }
+        }
+        [IO.File]::WriteAllText($env:ARTEX_REVIEW_UPDATE_ERROR, 'replace failed')
+        Remove-Item -LiteralPath $pending -ErrorAction SilentlyContinue
+        exit 1
+    """
+    try:
+        return subprocess.Popen([str(powershell), "-NoProfile", "-NonInteractive", "-Command", command],
+                                env=env, creationflags=subprocess.CREATE_NO_WINDOW)
+    except OSError:
+        pending.unlink(missing_ok=True)
+        raise
 
 
 class ReviewWindow:
@@ -128,6 +169,10 @@ class ReviewWindow:
         if self.draft_file.exists():
             self.editor.insert("1.0", self.draft_file.read_text(encoding="utf-8"))
         ttk.Label(frame, textvariable=self.status, padding=(0, 10, 0, 0), wraplength=600).pack(anchor="w")
+        update_error = DATA / "update-error.txt"
+        if update_error.exists():
+            self.status.set("上次未能替换程序。关闭其他实例后重试，或从发布页重新下载。")
+            update_error.unlink(missing_ok=True)
         root.after(800, lambda: self.check_updates(quiet=True))
 
     def content(self):
@@ -288,12 +333,14 @@ class ReviewWindow:
             def apply(content):
                 try:
                     self.save_draft()
-                    replace_file(APP, content)
+                    if FROZEN:
+                        install_executable_update(content)
+                    else:
+                        replace_file(APP, content)
                 except OSError as error:
                     messagebox.showerror("无法安装更新", str(error), parent=self.root)
                     return
-                messagebox.showinfo("更新已安装", "请重新打开 Start Review.cmd。", parent=self.root)
-                self.close()
+                self.root.destroy()
 
             self.background(lambda: download_update(update), apply)
 
@@ -303,6 +350,14 @@ class ReviewWindow:
 def main():
     if sys.platform != "win32":
         raise SystemExit("ARTEX Review currently supports Windows only.")
+    if sys.argv[1:] == ["--self-test"]:
+        root = tk.Tk()
+        root.withdraw()
+        root.update_idletasks()
+        root.destroy()
+        if protect(protect(b"review"), decrypt=True) != b"review":
+            raise SystemExit(1)
+        return
     DATA.mkdir(parents=True, exist_ok=True)
     root = tk.Tk()
     ReviewWindow(root)
