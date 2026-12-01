@@ -1,0 +1,48 @@
+name: Windows review release
+
+on:
+  push:
+    branches: ['codex/review-desktop-v1']
+    paths: ['review-desktop/**', '.github/workflows/review-release.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Package Windows review app
+        run: |
+          python3 - <<'PY'
+          import ast
+          import os
+          from pathlib import Path
+          from zipfile import ZIP_DEFLATED, ZipFile
+
+          source = Path('review-desktop')
+          tree = ast.parse((source / 'app.py').read_text(encoding='utf-8'))
+          version = next(ast.literal_eval(node.value) for node in tree.body
+                         if isinstance(node, ast.Assign) and any(
+                             isinstance(target, ast.Name) and target.id == 'VERSION' for target in node.targets))
+          tag = 'review-v' + '.'.join(map(str, version))
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
+              print(f'REVIEW_TAG={tag}', file=env)
+
+          with ZipFile('ARTEX-Review-Windows.zip', 'w', ZIP_DEFLATED) as package:
+              for name in ('app.py', 'Start Review.cmd', 'README.md'):
+                  package.write(source / name, name)
+              package.write('LICENSE', 'LICENSE')
+          PY
+      - name: Publish downloadable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$REVIEW_TAG" >/dev/null 2>&1; then
+            echo "Release $REVIEW_TAG already exists. Bump VERSION to publish an update."
+            exit 0
+          fi
+          gh release create "$REVIEW_TAG" ARTEX-Review-Windows.zip \
+            --target "$GITHUB_SHA" --latest=false \
+            --title "ARTEX 本地审查 ${REVIEW_TAG#review-v}" --notes-file review-desktop/README.md
