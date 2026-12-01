@@ -10,12 +10,20 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+          architecture: x64
       - name: Package Windows review app
+        shell: bash
         run: |
-          python3 - <<'PY'
+          set -e
+          python -m pip install pyinstaller==6.22.3
+          python -m PyInstaller --noconfirm --onefile --windowed --name ARTEX-Review-Windows review-desktop/app.py
+          python - <<'PY'
           import ast
           import os
           from pathlib import Path
@@ -35,7 +43,13 @@ jobs:
                   package.write(source / name, name)
               package.write('LICENSE', 'LICENSE')
           PY
+      - name: Smoke test the executable
+        shell: pwsh
+        run: |
+          $result = Start-Process -FilePath ./dist/ARTEX-Review-Windows.exe -ArgumentList '--self-test' -WindowStyle Hidden -Wait -PassThru
+          if ($result.ExitCode -ne 0) { exit $result.ExitCode }
       - name: Publish downloadable release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -43,6 +57,6 @@ jobs:
             echo "Release $REVIEW_TAG already exists. Bump VERSION to publish an update."
             exit 0
           fi
-          gh release create "$REVIEW_TAG" ARTEX-Review-Windows.zip \
+          gh release create "$REVIEW_TAG" dist/ARTEX-Review-Windows.exe ARTEX-Review-Windows.zip \
             --target "$GITHUB_SHA" --latest=false \
             --title "ARTEX 本地审查 ${REVIEW_TAG#review-v}" --notes-file review-desktop/README.md
