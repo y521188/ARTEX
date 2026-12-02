@@ -25,6 +25,7 @@ import (
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/embeddedpg"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/server"
 )
@@ -130,10 +131,34 @@ func run() int {
 		rotateNewSecretFile = flag.String("rotate-new-secret-file", "", "path to staged new secret.key (used with -rotate-secrets)")
 		// Single-user local agent: SQLite + workspace, no PostgreSQL and no login.
 		// Kept behind a flag so the existing multi-user server is unchanged.
-		localMode = flag.Bool("local", defaultMode == "local", "run the single-user local agent (SQLite + workspace, no PostgreSQL, no login)")
-		localAddr = flag.String("local-addr", "127.0.0.1:8790", "HTTP listen address in -local mode")
+		localMode     = flag.Bool("local", defaultMode == "local", "run the single-user local agent (SQLite + workspace, no PostgreSQL, no login)")
+		localAddr     = flag.String("local-addr", "127.0.0.1:8790", "HTTP listen address in -local mode")
+		embeddedPG    = flag.Bool("embedded-pg", false, "start a private embedded PostgreSQL (desktop build)")
+		embeddedPGDir = flag.String("embedded-pg-dir", "", "embedded PostgreSQL data directory (must be an ASCII path)")
+		desktopMode   = flag.Bool("desktop", false, "desktop build: embedded PostgreSQL, OS-account sign-in, local console")
 	)
 	flag.Parse()
+
+	// Desktop editions ship a private PostgreSQL and sign in with the local OS
+	// account. Everything stays loopback-only, so this flag collapses the
+	// multi-user defaults into a single-machine console without env setup.
+	if *desktopMode {
+		if os.Getenv("ARTEX_LOCAL_AUTH") == "" {
+			_ = os.Setenv("ARTEX_LOCAL_AUTH", "1")
+		}
+		if os.Getenv("ARTEX_OS_USER") == "" {
+			_ = os.Setenv("ARTEX_OS_USER", currentOSUser())
+		}
+		if os.Getenv("ARTEX_ALLOW_UNISOLATED") == "" {
+			_ = os.Setenv("ARTEX_ALLOW_UNISOLATED", "1")
+		}
+		*embeddedPG = true
+		if !flagWasSet("data") {
+			if base := os.Getenv("ProgramData"); base != "" {
+				*dataDir = filepath.Join(base, "ARTEX", "data")
+			}
+		}
+	}
 
 	if *rotateSecrets {
 		return runRotateSecrets(*rotateOldSecretFile, *rotateNewSecretFile)
@@ -187,6 +212,27 @@ func run() int {
 	trustedAddrs := make([]string, 0, len(trusted))
 	for _, p := range trusted {
 		trustedAddrs = append(trustedAddrs, p.String())
+	}
+
+	// Desktop edition: bring up a private PostgreSQL before the DSN is resolved,
+	// so every store and the isolation self-test use the same instance.
+	if *embeddedPG {
+		pgDir := *embeddedPGDir
+		if pgDir == "" {
+			pgDir = filepath.Join(os.Getenv("ProgramData"), "ARTEX", "pg")
+		}
+		inst, err := embeddedpg.Start(pgDir)
+		if err != nil {
+			slog.Error("[config] embedded postgres failed", "err", err)
+			return 1
+		}
+		defer func() {
+			if err := inst.Stop(); err != nil {
+				slog.Error("[config] embedded postgres stop failed", "err", err)
+			}
+		}()
+		_ = os.Setenv("ARTEX_PG_DSN", inst.DSN())
+		slog.Info("[config] embedded postgres ready", "dir", pgDir, "dsn", config.Redact(inst.DSN()))
 	}
 
 	// NewManager resolves the DSN too, but does so internally. Calling
