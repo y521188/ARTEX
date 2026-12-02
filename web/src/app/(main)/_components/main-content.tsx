@@ -2,6 +2,7 @@
 
 import { type ReactNode, useEffect, useState } from "react";
 
+import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import { X } from "lucide-react";
@@ -12,6 +13,7 @@ import { useCurrentUser } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
+import { formatBuildVersion, RELEASES_URL, SOFTWARE_UPDATE_PATH } from "@/lib/release-info";
 import { cn } from "@/lib/utils";
 
 import { AccountSwitcher } from "./sidebar/account-switcher";
@@ -34,7 +36,6 @@ function isFullBleed(pathname: string) {
   return normalized.startsWith("/function/tasks/");
 }
 
-const RELEASES_URL = "https://github.com/BaaRai/ARTEX/releases";
 const UPDATE_DISMISSED_KEY = "artex-update-dismissed";
 
 export function ConsoleHeader({ leading, trailing }: { leading: ReactNode; trailing?: ReactNode }) {
@@ -73,11 +74,7 @@ export function MainContent({ children }: { children: ReactNode }) {
     api
       .health()
       .then((h) => {
-        const v = (h.version ?? "").replace(/^v(?=\d)/, "");
-        // A local "dev" build still identifies its source revision when the Go
-        // VCS stamp (or -X main.revision) is present.
-        const commit = h.build?.commit ?? "";
-        setVersion(v === "dev" && commit ? `${v} (${commit.slice(0, 7)})` : v);
+        setVersion(formatBuildVersion(h.version ?? "", h.build?.commit));
         const l = h.latest_version ?? "";
         setLatest(l && getLocalStorageValue(UPDATE_DISMISSED_KEY) !== l ? l : "");
         setDegraded(h.isolation?.mode === "degraded" ? (h.isolation.reason ?? "") : null);
@@ -137,9 +134,13 @@ export function MainContent({ children }: { children: ReactNode }) {
         trailing={
           <>
             {version && (
-              <span className="font-medium text-muted-foreground text-xs tabular-nums">
+              <Link
+                href={SOFTWARE_UPDATE_PATH}
+                title={t("Software update")}
+                className="hidden h-8 items-center rounded-md px-2 font-medium text-muted-foreground text-xs tabular-nums hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring sm:inline-flex"
+              >
                 {t("Version · {version}", { version })}
-              </span>
+              </Link>
             )}
             <LayoutControls />
             <ThemeSwitcher />

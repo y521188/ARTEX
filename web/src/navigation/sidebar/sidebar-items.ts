@@ -15,6 +15,7 @@ import {
   Network,
   Plug,
   Radio,
+  RefreshCw,
   ScrollText,
   Send,
   Settings2,
@@ -26,6 +27,7 @@ import {
 } from "lucide-react";
 
 import { t } from "@/i18n";
+import { SOFTWARE_UPDATE_PATH } from "@/lib/release-info";
 
 export type NavBadge = "new" | "soon";
 
@@ -100,6 +102,7 @@ export const sidebarItems: NavGroup[] = [
       { id: "approvals", title: t("Approval Records"), url: "/system/intercept/approvals", icon: ClipboardList },
       { id: "logs", title: t("Logs"), url: "/system/logs", icon: ScrollText },
       { id: "settings", title: t("System Settings"), url: "/system/settings", icon: Settings2 },
+      { id: "update", title: t("Software update"), url: SOFTWARE_UPDATE_PATH, icon: RefreshCw },
     ],
   },
 ];
