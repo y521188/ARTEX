@@ -142,6 +142,7 @@ func run() int {
 	// Desktop editions ship a private PostgreSQL and sign in with the local OS
 	// account. Everything stays loopback-only, so this flag collapses the
 	// multi-user defaults into a single-machine console without env setup.
+	var stopSplash func()
 	if *desktopMode {
 		if os.Getenv("ARTEX_LOCAL_AUTH") == "" {
 			_ = os.Setenv("ARTEX_LOCAL_AUTH", "1")
@@ -152,6 +153,14 @@ func run() int {
 		if os.Getenv("ARTEX_ALLOW_UNISOLATED") == "" {
 			_ = os.Setenv("ARTEX_ALLOW_UNISOLATED", "1")
 		}
+		if os.Getenv("ARTEX_SANDBOX") == "" {
+			_ = os.Setenv("ARTEX_SANDBOX", "off")
+		}
+		stopSplash = startSplash(*addr)
+		go func() {
+			time.Sleep(700 * time.Millisecond)
+			openLocalBrowser("http://" + *addr + "/")
+		}()
 		*embeddedPG = true
 		if !flagWasSet("data") {
 			if base := os.Getenv("ProgramData"); base != "" {
@@ -341,6 +350,9 @@ func run() int {
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.
+	if stopSplash != nil {
+		stopSplash()
+	}
 	httpSrv := &http.Server{
 		Addr:              *addr,
 		Handler:           srv.Handler(),
