@@ -32,6 +32,16 @@
 #   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./skills/. artex:/app/skills
 services:
   artex:
+    # Desktop/local stack: the console is published on 127.0.0.1 only, so the
+    # person at this machine is the operator. The server signs in the OS account
+    # instead of asking for a password. A container cannot read the host account,
+    # so Compose passes it in (Windows always sets USERNAME); without it the
+    # container's own user is used.
+    # Keep ARTEX_BIND_ADDR at 127.0.0.1 while this is on: anyone who can reach the
+    # port would otherwise get the console without a password.
+    environment:
+      ARTEX_LOCAL_AUTH: "1"
+      ARTEX_OS_USER: ${ARTEX_OS_USER:-${USERNAME:-}}
     # Overrides the base artex bind mounts by container path: these three named
     # volumes replace ./data, ./keys and ./skills. pgdata and everything else are
     # inherited from the base file unchanged.

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -180,6 +181,10 @@ func samePath(a, b string) bool {
 // the issued-at second cannot leave the older token valid.
 type sessionClaims struct {
 	Pwd int64 `json:"pwd"`
+	// Local marks a token issued by the loopback-only console: the subject is the
+	// operating-system account that runs the server, not a password login. The UI
+	// uses it to hide password-only actions; the API gate is the signature.
+	Local bool `json:"local,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -190,10 +195,21 @@ func signJWT(key []byte) (string, error) {
 
 // signJWTVersion issues a 7-day HS256 token bound to a password version.
 func signJWTVersion(key []byte, version int64) (string, error) {
+	return signJWTAs(key, version, "ARTEX", false)
+}
+
+// signJWTAs issues a 7-day HS256 token for subject. Local tokens (the
+// loopback-only console) carry the OS account name and local=true; password
+// tokens keep the fixed ARTEX subject.
+func signJWTAs(key []byte, version int64, subject string, local bool) (string, error) {
+	if subject == "" {
+		subject = "ARTEX"
+	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, sessionClaims{
-		Pwd: version,
+		Pwd:   version,
+		Local: local,
 		RegisteredClaims: jwt.RegisteredClaims{
-			Subject:   "ARTEX",
+			Subject:   subject,
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(jwtTTL)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 		},
@@ -224,7 +240,10 @@ func verifyJWT(tokenStr string, key []byte, version int64) bool {
 // this process has loaded. A failed version read rejects every token until
 // login reads the counter again.
 func (s *Server) sessionOK(token string) bool {
-	if s.pwdState.Load() == pwdUnreadable {
+	// A loopback-only instance signs in with the OS account, not a password: an
+	// unreadable password-version row must not lock its operator out (the API is
+	// still reachable only from this machine).
+	if !s.localAuth && s.pwdState.Load() == pwdUnreadable {
 		return false
 	}
 	return verifyJWT(token, s.jwtKey, s.pwdVersion.Load())
@@ -342,6 +361,79 @@ func isLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// WithLocalAuth enables OS-account sign-in. main turns it on when -addr binds
+// only to loopback, or when ARTEX_LOCAL_AUTH is set for a local deployment that
+// listens inside a container (the desktop compose overlay): the account that
+// runs ARTEX is the operator, so there is no password to set or ask for.
+// Deployments that serve a network keep the password flow.
+func WithLocalAuth(on bool) Option {
+	return func(s *Server) { s.localAuth = on }
+}
+
+// IsLoopbackListen reports whether addr binds only to this machine, which is
+// what makes the OS account a trustworthy identity (see WithLocalAuth).
+func IsLoopbackListen(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	return isLoopbackHost(host)
+}
+
+// localOSUser is the operating-system account running the server; local
+// sessions are issued for it. A container cannot read the host's account, so the
+// desktop compose overlay passes it in as ARTEX_OS_USER; an explicit value wins
+// over the container's own user (usually root).
+func localOSUser() string {
+	if v := strings.TrimSpace(os.Getenv("ARTEX_OS_USER")); v != "" {
+		return v
+	}
+	if u, err := user.Current(); err == nil && strings.TrimSpace(u.Username) != "" {
+		return u.Username
+	}
+	if v := strings.TrimSpace(os.Getenv("USERNAME")); v != "" { // Windows fallback
+		return v
+	}
+	if v := strings.TrimSpace(os.Getenv("USER")); v != "" {
+		return v
+	}
+	return "ARTEX"
+}
+
+// requestHostIsLoopback reports whether the browser addressed this server as a
+// loopback host. In the desktop container the peer address is the Docker bridge
+// gateway, not loopback, so the Host header is what the user typed (localhost /
+// 127.0.0.1); a LAN address or a rebound DNS name cannot pass it.
+func requestHostIsLoopback(r *http.Request) bool {
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return isLoopbackHost(host)
+}
+
+// POST /api/auth/local — signs in the operating-system account that runs this
+// server. WithLocalAuth enables it: the machine's user is the operator, so no
+// password is asked for or stored. The request must address a loopback host so a
+// network caller or a rebound DNS name cannot mint a session.
+func (s *Server) authLocal(w http.ResponseWriter, r *http.Request) {
+	if !s.localAuth {
+		writeErr(w, 404, "Not found")
+		return
+	}
+	if !requestHostIsLoopback(r) {
+		writeErr(w, 403, "Local sign-in is only available from this computer")
+		return
+	}
+	name := localOSUser()
+	tok, err := signJWTAs(s.jwtKey, s.pwdVersion.Load(), name, true)
+	if err != nil {
+		writeErr(w, 500, "token generation failed")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"token": tok, "user": name, "local": true})
+}
+
 // requireAuth wraps h with JWT validation.
 // /api/auth/*, /api/health and /api/ready are exempt. The session is only ever
 // the bearer token (extractToken), so a foreign page cannot act with the
@@ -371,6 +463,14 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 // frontend ships the user to /setup to set a password (login/page.tsx); wrapping a
 // database outage in a 200 pushes the user toward overwriting the existing password.
 func (s *Server) authStatus(w http.ResponseWriter, r *http.Request) {
+	// A loopback-only instance identifies the operator by the OS account that runs
+	// the server: there is no password to initialise, so skip the database read
+	// (and never send the client to /setup). "initialized" stays true because the
+	// console is ready to use, which is what the login page gates on.
+	if s.localAuth {
+		writeJSON(w, 200, map[string]any{"initialized": true, "local": true, "user": localOSUser()})
+		return
+	}
 	pg := s.pg(w)
 	if pg == nil {
 		return
@@ -393,6 +493,11 @@ var setupTokenOut io.Writer = os.Stderr
 // The token goes to stderr directly, not through the standard logger: the log
 // sink keeps every line for /api/logs and persists it.
 func (s *Server) initSetupToken() {
+	// A local instance signs in with the OS account: there is no setup page and no
+	// password to claim, so printing a token would only confuse the operator.
+	if s.localAuth {
+		return
+	}
 	if s.m == nil || s.m.pg == nil {
 		return
 	}
@@ -479,6 +584,10 @@ func (s *Server) checkSetupToken(got string) bool {
 // POST /api/auth/init — sets the password for the first time; rejected if already set.
 // Requires the setup token from the server log.
 func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
+	if s.localAuth {
+		writeErr(w, 403, "This instance signs in with the local operating-system account; no password is needed")
+		return
+	}
 	pg := s.pg(w)
 	if pg == nil {
 		return
@@ -548,6 +657,10 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.sessionOK(extractToken(r)) {
 		writeErr(w, 401, "Unauthorized")
+		return
+	}
+	if s.localAuth {
+		writeErr(w, 403, "This instance signs in with the local operating-system account; there is no password to change")
 		return
 	}
 	if wait := s.passwordChangeWait(r); wait > 0 {

@@ -22,7 +22,12 @@ import { CompanySwitcher } from "./company-switcher";
 import { NavMain } from "./nav-main";
 import { NavUser } from "./nav-user";
 
-export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
+type LocalNavigation = { items: React.ReactNode; onHome: () => void };
+
+export function AppSidebar({
+  localNavigation,
+  ...props
+}: React.ComponentProps<typeof Sidebar> & { localNavigation?: LocalNavigation }) {
   const currentUser = useCurrentUser();
   const { sidebarVariant, sidebarCollapsible, isSynced } = usePreferencesStore(
     useShallow((s) => ({
@@ -34,34 +39,45 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
 
   const variant = isSynced ? sidebarVariant : props.variant;
   const collapsible = isSynced ? sidebarCollapsible : props.collapsible;
+  const brand = (
+    <>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <picture className="contents">
+        <source srcSet="/logo.webp" type="image/webp" />
+        <img src="/logo.png" alt="ARTEX" width={40} height={40} className="shrink-0" />
+      </picture>
+      <span className="font-semibold text-base">{APP_CONFIG.name}</span>
+    </>
+  );
 
   return (
     <Sidebar {...props} variant={variant} collapsible={collapsible}>
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton asChild>
-              <Link prefetch={false} href="/function/tasks">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <picture className="contents">
-                  <source srcSet="/logo.webp" type="image/webp" />
-                  <img src="/logo.png" alt="ARTEX" width={40} height={40} className="shrink-0" />
-                </picture>
-                <span className="font-semibold text-base">{APP_CONFIG.name}</span>
-              </Link>
-            </SidebarMenuButton>
+            {localNavigation ? (
+              <SidebarMenuButton onClick={localNavigation.onHome}>{brand}</SidebarMenuButton>
+            ) : (
+              <SidebarMenuButton asChild>
+                <Link prefetch={false} href="/function/tasks">
+                  {brand}
+                </Link>
+              </SidebarMenuButton>
+            )}
           </SidebarMenuItem>
         </SidebarMenu>
-        <CompanySwitcher />
+        {!localNavigation && <CompanySwitcher />}
       </SidebarHeader>
       <SidebarContent>
-        <NavMain items={sidebarItems} />
+        {localNavigation ? localNavigation.items : <NavMain items={sidebarItems} />}
         {/* <NavDocuments items={data.documents} /> */}
         {/* <NavSecondary items={data.navSecondary} className="mt-auto" /> */}
       </SidebarContent>
-      <SidebarFooter>
-        <NavUser user={currentUser} />
-      </SidebarFooter>
+      {!localNavigation && (
+        <SidebarFooter>
+          <NavUser user={currentUser} />
+        </SidebarFooter>
+      )}
     </Sidebar>
   );
 }

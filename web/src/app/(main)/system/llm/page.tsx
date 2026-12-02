@@ -78,6 +78,18 @@ const MAX_TOKENS_FIELD_HINTS: Record<string, string> = {
 // keyless local-server format (base URL defaults to http://127.0.0.1:11434/v1).
 type ProfileFormat = "anthropic" | "openai" | "openai-responses" | "ollama" | "bedrock-gateway";
 const OLLAMA_DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1";
+const providerPresets: { id: string; name: string; format: ProfileFormat; baseUrl: string }[] = [
+  { id: "openai", name: "OpenAI", format: "openai-responses", baseUrl: "https://api.openai.com/v1" },
+  { id: "anthropic", name: "Anthropic", format: "anthropic", baseUrl: "https://api.anthropic.com/v1" },
+  { id: "deepseek", name: "DeepSeek", format: "openai", baseUrl: "https://api.deepseek.com" },
+  { id: "google", name: "Google Gemini", format: "openai", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai" },
+  { id: "openrouter", name: "OpenRouter", format: "openai", baseUrl: "https://openrouter.ai/api/v1" },
+  { id: "groq", name: "Groq", format: "openai", baseUrl: "https://api.groq.com/openai/v1" },
+  { id: "mistral", name: "Mistral AI", format: "openai", baseUrl: "https://api.mistral.ai/v1" },
+  { id: "xai", name: "xAI", format: "openai", baseUrl: "https://api.x.ai/v1" },
+  { id: "cerebras", name: "Cerebras", format: "openai", baseUrl: "https://api.cerebras.ai/v1" },
+  { id: "ollama", name: "Ollama", format: "ollama", baseUrl: OLLAMA_DEFAULT_BASE_URL },
+];
 const EFFORT_LEVELS: { value: string; label: string }[] = [
   { value: NONE, label: t("Not sent (default)") },
   { value: "low", label: "low" },
@@ -347,6 +359,7 @@ function ProfileSheet({
   onSaved: (id: string) => void;
 }) {
   const isNew = !profile;
+  const [providerPreset, setProviderPreset] = React.useState("");
   const [name, setName] = React.useState("");
   const [format, setFormat] = React.useState<ProfileFormat>("anthropic");
   // The "Custom OpenAI-compatible" preset. UI-only: it selects the openai
@@ -385,6 +398,7 @@ function ProfileSheet({
   // the drawer is a clean start, leaving no leftovers from the previous profile.
   React.useEffect(() => {
     if (!open) return;
+    setProviderPreset("");
     setName(profile?.name ?? "");
     setFormat(
       profile?.format === "openai" ||
@@ -425,6 +439,24 @@ function ProfileSheet({
     setModelsOpen(false);
     setModelQuery("");
   }, [open, profile]);
+
+  function applyProviderPreset(id: string) {
+    const previousPreset = providerPresets.find((preset) => preset.id === providerPreset);
+    const preset = providerPresets.find((item) => item.id === id);
+    setProviderPreset(id);
+    if (!preset) return;
+    if (!name.trim() || name === previousPreset?.name) setName(preset.name);
+    if (baseUrl !== preset.baseUrl || format !== preset.format) {
+      setApiKey("");
+      setModel("");
+      setModels([]);
+      setModelsOpen(false);
+    }
+    setFormat(preset.format);
+    setBaseUrl(preset.baseUrl);
+    setCompatPreset(false);
+    setMaxTokensField(NONE);
+  }
 
   const profileId = profile ? Number(profile.id) : undefined;
 
@@ -576,7 +608,7 @@ function ProfileSheet({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="right"
-        className="flex flex-col gap-0 p-0 data-[side=right]:min-w-[420px] data-[side=right]:sm:max-w-xl"
+        className="flex flex-col gap-0 p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-xl"
       >
         <SheetHeader className="px-4">
           <SheetTitle className="flex items-center gap-2">
@@ -595,6 +627,20 @@ function ProfileSheet({
         </SheetHeader>
 
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4">
+          {isNew && (
+            <div className="grid gap-2">
+              <Label htmlFor="p-provider-preset">{t("Model provider")}</Label>
+              <Select value={providerPreset} onValueChange={applyProviderPreset} disabled={saving || testing || loadingModels}>
+                <SelectTrigger id="p-provider-preset" className="w-full">
+                  <SelectValue placeholder={t("Select a model provider")} />
+                </SelectTrigger>
+                <SelectContent>
+                  {providerPresets.map(({ id, name }) => <SelectItem key={id} value={id}>{name}</SelectItem>)}
+                  <SelectItem value="manual">{t("Manual configuration")}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="grid gap-2">
               <Label htmlFor="p-name">{t("Name")}</Label>
@@ -613,6 +659,7 @@ function ProfileSheet({
                   // The preset is not a wire format: it selects openai and is
                   // remembered only for the placeholder and the hint below.
                   const preset = v === OPENAI_COMPATIBLE_PRESET;
+                  setProviderPreset("manual");
                   setCompatPreset(preset);
                   setFormat(preset ? "openai" : (v as ProfileFormat));
                 }}
@@ -633,12 +680,30 @@ function ProfileSheet({
           </div>
 
           <div className="grid gap-2">
+            <Label htmlFor="p-api-key">{keyLabel}</Label>
+            <Input
+              id="p-api-key"
+              type="password"
+              placeholder={keyPlaceholder}
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+              // A masked field with no autocomplete hint looks like this site's
+              // login password: password managers fill it and Save persists the
+              // wrong secret over the stored key. new-password keeps them out.
+              autoComplete="new-password"
+              spellCheck={false}
+              data-1p-ignore="true"
+              data-lpignore="true"
+            />
+          </div>
+
+          <div className="grid gap-2">
             <Label htmlFor="p-model">{t("Model")}</Label>
             <div className="flex gap-2">
               <Input
                 id="p-model"
                 className="font-mono"
-                placeholder={format === "ollama" ? "llama3.2" : "claude-opus-4-8"}
+                placeholder={format === "ollama" ? "llama3.2" : format === "anthropic" ? "claude-opus-4-8" : t("Model")}
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
               />
@@ -714,7 +779,10 @@ function ProfileSheet({
               className="font-mono"
               placeholder={basePlaceholder}
               value={baseUrl}
-              onChange={(e) => setBaseUrl(e.target.value)}
+              onChange={(e) => {
+                setProviderPreset("manual");
+                setBaseUrl(e.target.value);
+              }}
             />
             {compatPreset && (
               <p className="text-muted-foreground text-xs">
@@ -809,24 +877,6 @@ function ProfileSheet({
                 ),
               )}
             </p>
-          </div>
-
-          <div className="grid gap-2">
-            <Label htmlFor="p-api-key">{keyLabel}</Label>
-            <Input
-              id="p-api-key"
-              type="password"
-              placeholder={keyPlaceholder}
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              // A masked field with no autocomplete hint looks like this site's
-              // login password: password managers fill it and Save persists the
-              // wrong secret over the stored key. new-password keeps them out.
-              autoComplete="new-password"
-              spellCheck={false}
-              data-1p-ignore="true"
-              data-lpignore="true"
-            />
           </div>
 
           <div className="grid gap-4 sm:grid-cols-3">

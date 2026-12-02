@@ -304,8 +304,11 @@ export const api = {
     }>("/health"),
 
   // ---- auth ----
-  authStatus: () => get<{ initialized: boolean }>("/auth/status"),
+  authStatus: () => get<{ initialized: boolean; local?: boolean; user?: string }>("/auth/status"),
   login: (username: string, password: string) => post<{ token: string }>("/auth/login", { username, password }),
+  // Local (loopback-only) instances identify the operator by the OS account that
+  // runs the server, so this returns a session without a password.
+  localLogin: () => post<{ token: string; user: string; local: boolean }>("/auth/local"),
   initPassword: (password: string, setupToken: string) =>
     post<{ token: string }>("/auth/init", { password, setup_token: setupToken }),
   changePassword: (oldPassword: string, newPassword: string) =>

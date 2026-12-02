@@ -1,6 +1,17 @@
 const TOKEN_KEY = "artex_token";
 const COOKIE_MAX_AGE = 7 * 24 * 60 * 60; // 7 days (seconds)
 
+// JWT payloads are base64url-encoded UTF-8 JSON. atob() returns a Latin-1 byte
+// string, which mangles non-ASCII names (e.g. CJK Windows account names), so
+// decode the bytes explicitly as UTF-8 before parsing.
+function decodeJWTPayload(part: string): string {
+  const base64 = part.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+  const binary = atob(padded);
+  const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+  return new TextDecoder().decode(bytes);
+}
+
 export interface CurrentUser {
   id: string;
   name: string;
@@ -8,6 +19,9 @@ export interface CurrentUser {
   email: string;
   avatar: string;
   role: string;
+  // Local (loopback-only) console: the identity is the OS account running the
+  // server. Password-only actions are hidden for this mode.
+  local: boolean;
 }
 
 export const auth = {
@@ -39,10 +53,17 @@ export const auth = {
     try {
       const parts = token.split(".");
       if (parts.length !== 3) return null;
-      // base64url → base64
-      const payload = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")));
+      const payload = JSON.parse(decodeJWTPayload(parts[1]));
       const username: string = payload.sub ?? "ARTEX";
-      return { id: "1", name: username, username, email: "", avatar: "", role: "operator" };
+      return {
+        id: "1",
+        name: username,
+        username,
+        email: "",
+        avatar: "",
+        role: "operator",
+        local: payload.local === true,
+      };
     } catch {
       return null;
     }

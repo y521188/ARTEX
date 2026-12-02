@@ -68,6 +68,9 @@ var version = "dev"
 // -ldflags "-X main.revision=<sha>". Empty when the build had no git context.
 var revision = ""
 
+// defaultMode is set to "local" when linking a desktop build.
+var defaultMode = "server"
+
 const banner = `
     _    ____ _____ _______  __
    / \  |  _ \_   _| ____\ \/ /
@@ -125,11 +128,23 @@ func run() int {
 		rotateSecrets       = flag.Bool("rotate-secrets", false, "re-encrypt database secrets from -rotate-old-secret-file to -rotate-new-secret-file, invalidate active JWT sessions, and exit")
 		rotateOldSecretFile = flag.String("rotate-old-secret-file", "", "path to current secret.key (used with -rotate-secrets)")
 		rotateNewSecretFile = flag.String("rotate-new-secret-file", "", "path to staged new secret.key (used with -rotate-secrets)")
+		// Single-user local agent: SQLite + workspace, no PostgreSQL and no login.
+		// Kept behind a flag so the existing multi-user server is unchanged.
+		localMode = flag.Bool("local", defaultMode == "local", "run the single-user local agent (SQLite + workspace, no PostgreSQL, no login)")
+		localAddr = flag.String("local-addr", "127.0.0.1:8790", "HTTP listen address in -local mode")
 	)
 	flag.Parse()
 
 	if *rotateSecrets {
 		return runRotateSecrets(*rotateOldSecretFile, *rotateNewSecretFile)
+	}
+
+	if *localMode {
+		root := *dataDir
+		if !flagWasSet("data") {
+			root = defaultLocalRoot()
+		}
+		return runLocal(root, *localAddr)
 	}
 
 	// hand the build version and source revision to the server package so
@@ -276,7 +291,7 @@ func run() int {
 		server.LogSandboxOffBanner()
 	}
 
-	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
+	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithLocalAuth(server.IsLoopbackListen(*addr) || envBool("ARTEX_LOCAL_AUTH", false)), server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.

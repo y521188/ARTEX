@@ -5,11 +5,13 @@ import { fileURLToPath } from "node:url";
 const isExport = process.env.NEXT_EXPORT === "1";
 // Vercel demo: the whole site runs on mock, no backend, no /api reverse proxy needed.
 const isMock = process.env.NEXT_PUBLIC_MOCK === "1";
+const isDesktopDev = process.env.ARTEX_DESKTOP_DEV === "1";
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   // Prevent a parent directory's lockfile from affecting root inference and asset path generation.
   turbopack: { root: fileURLToPath(new URL(".", import.meta.url)) },
+  ...(isDesktopDev ? { distDir: ".next/artex-desktop", agentRules: false } : {}),
   reactCompiler: true,
   // Allow accessing dev resources (HMR) from LAN IPs; add or remove as needed.
   // In dev, allow any IPv4 origin to access /_next/* and HMR (unaffected by LAN IP changes).
@@ -25,9 +27,9 @@ const nextConfig = {
         images: { unoptimized: true },
         trailingSlash: true,
       }
-    : isMock
+    : isMock || isDesktopDev
       ? {
-          // Vercel mock demo: no backend, no /api reverse proxy needed.
+          // The desktop renderer uses IPC. The Vercel demo uses its own fixtures.
           images: { unoptimized: true },
         }
       : {

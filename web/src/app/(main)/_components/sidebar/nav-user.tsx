@@ -31,6 +31,9 @@ export function NavUser({
 }) {
   const { isMobile } = useSidebar();
   const [pwOpen, setPwOpen] = React.useState(false);
+  // Local (loopback-only) instances sign in with the OS account: there is no
+  // password to change, and "sign out" would only sign straight back in.
+  const local = auth.getCurrentUser()?.local === true;
 
   function handleLogout() {
     auth.clearToken();
@@ -77,20 +80,24 @@ export function NavUser({
                 </div>
               </div>
             </DropdownMenuLabel>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => setPwOpen(true)}>
-              <KeyRound />
-              {t("Change password")}
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={handleLogout} className="text-destructive focus:text-destructive">
-              <LogOut />
-              {t("Sign out")}
-            </DropdownMenuItem>
+            {!local && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={() => setPwOpen(true)}>
+                  <KeyRound />
+                  {t("Change password")}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={handleLogout} className="text-destructive focus:text-destructive">
+                  <LogOut />
+                  {t("Sign out")}
+                </DropdownMenuItem>
+              </>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       </SidebarMenuItem>
-      <ChangePasswordDialog open={pwOpen} onOpenChange={setPwOpen} />
+      {!local && <ChangePasswordDialog open={pwOpen} onOpenChange={setPwOpen} />}
     </SidebarMenu>
   );
 }

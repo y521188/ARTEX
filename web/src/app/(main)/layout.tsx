@@ -4,7 +4,9 @@ import type { ReactNode } from "react";
 import * as React from "react";
 
 import { AppSidebar } from "@/app/(main)/_components/sidebar/app-sidebar";
+import { FirstRunKeyDialog } from "@/components/first-run-key-dialog";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
+import { api } from "@/lib/api";
 import { auth } from "@/lib/auth";
 import { getClientCookie } from "@/lib/cookie.client";
 import {
@@ -36,13 +38,32 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
   React.useEffect(() => {
     if (auth.getToken()) {
       setAuthed(true);
-    } else {
-      // When the client-side guard sees a logged-out state, the cookie must be cleared too: otherwise proxy.ts, going
-      // by "cookie exists" alone, would bounce us from /login back to the main UI and ping-pong with this guard
-      // in an infinite redirect → blank screen (triggered when cookie and localStorage disagree).
-      auth.clearToken();
-      window.location.href = "/login";
+      return;
     }
+    // A loopback-only instance identifies the operator by the OS account that
+    // runs the server, so sign in silently and stay on the page that was opened
+    // (the desktop launcher's /dashboard) instead of bouncing through /login.
+    let cancelled = false;
+    api
+      .authStatus()
+      .then(async ({ local }) => {
+        if (!local) {
+          auth.clearToken();
+          window.location.href = "/login";
+          return;
+        }
+        const { token } = await api.localLogin();
+        if (cancelled) return;
+        auth.setToken(token);
+        setAuthed(true);
+      })
+      .catch(() => {
+        auth.clearToken();
+        window.location.href = "/login";
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const defaultOpen = typeof document === "undefined" ? true : getClientCookie("sidebar_state") !== "false";
@@ -80,6 +101,7 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
         )}
       >
         <MainContent>{children}</MainContent>
+        <FirstRunKeyDialog />
       </SidebarInset>
     </SidebarProvider>
   );

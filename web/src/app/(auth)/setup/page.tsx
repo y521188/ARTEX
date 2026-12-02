@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { auth } from "@/lib/auth";
+import { reviewEntryAfterLogin } from "@/lib/review-connection";
 
 export default function SetupPage() {
   const router = useRouter();
@@ -51,7 +52,7 @@ export default function SetupPage() {
     try {
       const { token } = await api.initPassword(password, setupToken.trim());
       auth.setToken(token);
-      router.replace("/function/tasks");
+      router.replace(reviewEntryAfterLogin());
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Initialization failed"));
     } finally {

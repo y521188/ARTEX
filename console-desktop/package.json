@@ -1,0 +1,8 @@
+{
+  "name": "artex-local-console",
+  "version": "0.1.0",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": { "start": "node dev.cjs", "dev": "node dev.cjs" },
+  "devDependencies": { "electron": "45.0.0" }
+}

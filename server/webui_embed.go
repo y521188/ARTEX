@@ -28,6 +28,12 @@ var webuiDist embed.FS
 // http.ServeFileFS path emitted no validator at all and re-sent ~1.5 MB of
 // assets on every load).
 func (s *Server) webuiHandler() http.Handler {
+	return WebUIHandler()
+}
+
+// WebUIHandler serves the embedded static frontend. It is exported so the
+// single-user local mode can reuse the same build without constructing a Server.
+func WebUIHandler() http.Handler {
 	root, err := fs.Sub(webuiDist, "webui/dist")
 	if err != nil {
 		panic(err)

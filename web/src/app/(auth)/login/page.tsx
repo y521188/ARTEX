@@ -14,6 +14,7 @@ import { Label } from "@/components/ui/label";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { auth } from "@/lib/auth";
+import { reviewEntryAfterLogin } from "@/lib/review-connection";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -53,11 +54,26 @@ export default function LoginPage() {
     }
     api
       .authStatus()
-      .then(({ initialized }) => {
-        if (!initialized) router.replace("/setup");
+      .then(async ({ initialized, local }) => {
+        if (local) {
+          // Loopback-only console: the OS account running the server is the
+          // operator, so sign in silently and never render the password form.
+          // Stay in the checking state until the navigation starts.
+          const { token: localToken } = await api.localLogin();
+          auth.setToken(localToken);
+          window.location.replace(reviewEntryAfterLogin());
+          return;
+        }
+        if (!initialized) {
+          router.replace("/setup");
+          return;
+        }
+        setChecking(false);
       })
-      .catch(() => setError(t("Unable to connect to the backend service")))
-      .finally(() => setChecking(false));
+      .catch(() => {
+        setError(t("Unable to connect to the backend service"));
+        setChecking(false);
+      });
   }, [router]);
 
   async function handleSubmit(e: React.FormEvent) {
@@ -71,7 +87,7 @@ export default function LoginPage() {
     try {
       const { token } = await api.login("ARTEX", password);
       auth.setToken(token);
-      window.location.replace("/function/tasks");
+      window.location.replace(reviewEntryAfterLogin());
     } catch {
       setError(t("Incorrect username or password"));
     } finally {
