@@ -42,6 +42,9 @@ func Start(dir string) (*Instance, error) {
 	// The library wipes RuntimePath on every start, so the binaries must live in
 	// a stable, shipped directory. It probes for an extensionless "pg_ctl"; the
 	// desktop package seeds that marker next to pg_ctl.exe.
+	if err := seedFromPackage(abs); err != nil {
+		return nil, fmt.Errorf("embedded postgres: %w", err)
+	}
 	binDir := filepath.Join(abs, "pgsql")
 	if _, statErr := os.Stat(filepath.Join(binDir, "bin", "pg_ctl")); statErr != nil {
 		return nil, fmt.Errorf("embedded postgres: binaries not found under %q (ship pgsql/ with the desktop package)", binDir)
@@ -97,4 +100,60 @@ func isASCII(s string) bool {
 		}
 	}
 	return true
+}
+
+// seedFromPackage copies pgsql/ and data-template/ from the folder holding the
+// executable into the ASCII data root. Release packages keep them next to
+// artex.exe; installs under Program Files are read-only, so the copy is needed.
+func seedFromPackage(abs string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil
+	}
+	pkg := filepath.Dir(exe)
+	if _, statErr := os.Stat(filepath.Join(abs, "pgsql")); statErr != nil {
+		// No shipped binaries means the caller's missing-binaries error is clearer.
+		_ = copyTree(filepath.Join(pkg, "pgsql"), filepath.Join(abs, "pgsql"))
+	}
+	tpl := filepath.Join(abs, "data-template")
+	if _, statErr := os.Stat(tpl); statErr != nil {
+		_ = copyTree(filepath.Join(pkg, "data-template"), tpl)
+	}
+	data := filepath.Join(abs, "data")
+	if _, statErr := os.Stat(data); os.IsNotExist(statErr) {
+		if _, tplErr := os.Stat(tpl); tplErr == nil {
+			if err := copyTree(tpl, data); err != nil {
+				return fmt.Errorf("seed database template: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+func copyTree(src, dst string) error {
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", src)
+	}
+	return filepath.Walk(src, func(path string, fi os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if fi.IsDir() {
+			return os.MkdirAll(target, fi.Mode().Perm())
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, body, fi.Mode().Perm())
+	})
 }
