@@ -74,8 +74,7 @@ func TestEnforceIsolation(t *testing.T) {
 	}
 }
 
-// GET /api/health reports the isolation status to a signed-in caller only: the web
-// UI shows the degraded banner from it.
+// GET /api/health reports the isolation status to a signed-in caller only.
 func TestHealthReportsIsolation(t *testing.T) {
 	key := []byte("0123456789abcdef0123456789abcdef")
 	s := &Server{jwtKey: key}

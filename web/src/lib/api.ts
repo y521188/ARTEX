@@ -286,7 +286,7 @@ export const api = {
   // Backend application version (injected via ldflags at release, default "dev").
   // build.commit fills in the source revision for local builds, so the top bar
   // can show `dev (abc1234)` instead of a version that identifies nothing.
-  // isolation: result of the startup agent isolation self-test; "degraded" shows a banner on every page.
+  // isolation: result of the startup agent isolation self-test.
   health: () =>
     get<{
       ok: boolean;

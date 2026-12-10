@@ -24,9 +24,8 @@ import (
 //     cannot be built on that host, so the server starts degraded without any flag.
 //     The systemd unit (non-root), dev.sh, Windows and macOS start as before.
 //
-// A degraded start logs a warning banner that says what is exposed, and reports the
-// state in GET /api/health to a signed-in caller, which the web UI shows as a
-// banner on every page.
+// A degraded start logs a warning that says what is exposed, and reports the
+// state in GET /api/health to a signed-in caller.
 
 // DevNoIsolationFlag is the legacy command-line flag alias of the development escape.
 const DevNoIsolationFlag = "dev-insecure-no-isolation"
