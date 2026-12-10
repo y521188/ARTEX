@@ -56,6 +56,23 @@ func BaseDir() string {
 	return dir
 }
 
+// InstalledDir is the folder of a packaged executable. ok is false for `go run`,
+// whose binary is thrown away and must not be treated as the install location.
+func InstalledDir() (string, bool) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", false
+	}
+	dir := filepath.Dir(exe)
+	if isGoRunDir(dir) {
+		return "", false
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	return dir, true
+}
+
 // KeyDir holds jwt.key and secret.key: ARTEX_JWT_KEY_DIR (the Docker image points
 // it at the /app/keys volume) or the base dir. Never the browsable data dir.
 func KeyDir() string {

@@ -110,7 +110,66 @@ func flagWasSet(name string) bool {
 	return set
 }
 
+// adoptDesktopKeyDir points ARTEX_JWT_KEY_DIR at a directory next to the
+// database and, on the first run, copies jwt.key and secret.key from the
+// installed executable. An empty legacyDir skips the copy: `go run` has no
+// stable install folder, and creating a fresh key over an existing database
+// is refused later by InitSecrets.
+func adoptDesktopKeyDir(pgDir, legacyDir string) error {
+	if strings.TrimSpace(os.Getenv("ARTEX_JWT_KEY_DIR")) != "" {
+		return nil
+	}
+	stable := filepath.Join(filepath.Dir(pgDir), "keys")
+	if err := os.MkdirAll(stable, 0o700); err != nil {
+		return fmt.Errorf("create desktop key directory: %w", err)
+	}
+	if legacyDir != "" && !samePath(legacyDir, stable) {
+		for _, name := range []string{"secret.key", "jwt.key"} {
+			dst := filepath.Join(stable, name)
+			if _, err := os.Stat(dst); err == nil {
+				continue
+			} else if !os.IsNotExist(err) {
+				return fmt.Errorf("check %s: %w", dst, err)
+			}
+			body, err := os.ReadFile(filepath.Join(legacyDir, name))
+			if err != nil {
+				if os.IsNotExist(err) {
+					continue
+				}
+				return fmt.Errorf("read %s: %w", name, err)
+			}
+			if err := os.WriteFile(dst, body, 0o600); err != nil {
+				return fmt.Errorf("write %s: %w", dst, err)
+			}
+		}
+	}
+	if err := os.Setenv("ARTEX_JWT_KEY_DIR", stable); err != nil {
+		return fmt.Errorf("set desktop key directory: %w", err)
+	}
+	return nil
+}
+
+func samePath(a, b string) bool {
+	aa, errA := filepath.Abs(a)
+	bb, errB := filepath.Abs(b)
+	if errA != nil || errB != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(aa, bb)
+	}
+	return aa == bb
+}
+
 func run() int {
+	// The desktop shell generates this and sends it on POST /api/shutdown.
+	// Drop it before any child process is spawned so an agent shell cannot
+	// present it back to the loopback endpoint.
+	shutdownToken := strings.TrimSpace(os.Getenv("ARTEX_SHUTDOWN_TOKEN"))
+	if shutdownToken != "" {
+		_ = os.Unsetenv("ARTEX_SHUTDOWN_TOKEN")
+	}
+
 	var (
 		addr    = flag.String("addr", "127.0.0.1:8787", "HTTP listen address")
 		dataDir = flag.String("data", filepath.Join(config.BaseDir(), "data"), "runtime data directory: traffic index, task files, transcripts (default: data/ next to the executable)")
@@ -230,6 +289,15 @@ func run() int {
 		if pgDir == "" {
 			pgDir = filepath.Join(os.Getenv("ProgramData"), "ARTEX", "pg")
 		}
+		// Keep the encryption key beside the database. The exe folder changes
+		// between a desktop package, a rebuild and `go run`; a new folder used
+		// to create a new secret.key, and the API key sealed by the old one
+		// could not be read after the next start.
+		legacy, _ := config.InstalledDir()
+		if err := adoptDesktopKeyDir(pgDir, legacy); err != nil {
+			slog.Error("[config] desktop key directory failed", "err", err)
+			return 1
+		}
 		inst, err := embeddedpg.Start(pgDir)
 		if err != nil {
 			slog.Error("[config] embedded postgres failed", "err", err)
@@ -346,7 +414,7 @@ func run() int {
 		server.LogSandboxOffBanner()
 	}
 
-	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithLocalAuth(server.IsLoopbackListen(*addr) || envBool("ARTEX_LOCAL_AUTH", false)), server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
+	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithLocalAuth(server.IsLoopbackListen(*addr) || envBool("ARTEX_LOCAL_AUTH", false)), server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode), server.WithShutdown(shutdownToken, func() { shutdown(agent.AbortShutdown) }))
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.

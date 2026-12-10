@@ -75,6 +75,12 @@ type Server struct {
 	// (WithLocalAuth): the OS account running the server is the operator
 	// identity, so the password/setup flow is skipped.
 	localAuth bool
+	// shutdownToken gates POST /api/shutdown for the desktop shell. Empty leaves
+	// the route unregistered. shutdownFn cancels the process context; shutdownOnce
+	// makes a repeated request a no-op.
+	shutdownToken string
+	shutdownFn    func()
+	shutdownOnce  sync.Once
 	// pwdVersion is auth.password_version, a counter. Zero means no password
 	// change is stored yet, and any valid token is accepted. pwdState is
 	// pwdUnreadable when that counter could not be read; every session is
@@ -823,6 +829,9 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/ready", s.ready)
+	if s.shutdownFn != nil && s.shutdownToken != "" {
+		mux.HandleFunc("POST /api/shutdown", s.shutdownDesktop)
+	}
 	mux.HandleFunc("GET /api/stats", s.stats)
 	mux.HandleFunc("GET /api/logs", s.getLogs)
 	mux.HandleFunc("GET /api/logs/history", s.getLogsHistory)
