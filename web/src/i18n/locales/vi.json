@@ -871,6 +871,7 @@
   "Enter a valid domain or URL": "Nhập một tên miền hoặc URL hợp lệ",
   "Enter a valid domain or URL without spaces": "Nhập một tên miền hoặc URL hợp lệ không chứa dấu cách",
   "Enter a valid IP": "Nhập một IP hợp lệ",
+  "Enter an API key": "Nhập API Key",
   "Enter Brave API Key": "Nhập Brave API Key",
   "Enter Tavily API Key (tvly-…)": "Nhập Tavily API Key (tvly-…)",
   "Enter the password again": "Nhập lại mật khẩu",

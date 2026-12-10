@@ -18,7 +18,6 @@ import {
   Square,
   Trash2Icon,
   XIcon,
-  ZapIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -57,6 +56,7 @@ import { useSideQuestions } from "@/hooks/use-side-questions";
 import { intlLocale, t } from "@/i18n";
 import { mergeActivities } from "@/lib/activity-merge";
 import { api } from "@/lib/api";
+import { LLM_PROFILES_CHANGED, OPEN_FIRST_RUN_KEY } from "@/lib/llm-profile-save";
 import { nextSelectedIdForAgentFilter, resolveDraftAgentKey } from "@/lib/chat-agent-filter";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { formatBytes, formatTokens } from "@/lib/format";
@@ -127,8 +127,9 @@ function LiveBadge() {
   );
 }
 
-// Composer is the shared bottom input (textarea grows to a cap, Enter sends,
-// Shift+Enter newlines) — the same affordance across DraftChat and ChatView.
+// Composer is the shared bottom input. The text sits on top of a rounded card;
+// the agent picker, attachment button, model switch and send button sit in a
+// toolbar underneath, the same arrangement as the ZCode composer.
 function Composer({
   value,
   onChange,
@@ -136,6 +137,7 @@ function Composer({
   disabled,
   placeholder,
   leftSlot,
+  footer,
   running,
   onStop,
   stopDisabled,
@@ -151,6 +153,7 @@ function Composer({
   disabled: boolean;
   placeholder: string;
   leftSlot?: React.ReactNode;
+  footer?: React.ReactNode;
   running?: boolean;
   onStop?: () => void;
   stopDisabled?: boolean;
@@ -170,99 +173,113 @@ function Composer({
     e.preventDefault();
     onSend();
   }
-  return (
-    <div className="border-t p-3">
-      {atts.length > 0 && (
-        <div className="mb-2 flex flex-wrap gap-1.5">
-          {atts.map((a) => (
-            <div
-              key={a.path}
-              className="flex items-center gap-1.5 rounded-md border bg-muted/50 px-2 py-1 text-xs"
-              title={a.path}
-            >
-              <PaperclipIcon className="size-3 shrink-0 text-primary" />
-              <span className="max-w-[160px] truncate">{a.name}</span>
-              <span className="text-muted-foreground">{formatBytes(a.size)}</span>
-              {onRemoveAttachment && (
-                <button
-                  type="button"
-                  className="ml-0.5 text-muted-foreground hover:text-foreground"
-                  onClick={() => onRemoveAttachment(a.path)}
-                  title={t("Remove")}
-                >
-                  <XIcon className="size-3" />
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
+  const sendButton = (
+    <>
+      {running && allowBtw && isBtwCommand(value) && (
+        <Button size="icon" className="rounded-full" onClick={onSend} aria-label={t("Send side question")} title={t("Send side question")}>
+          <ArrowUpIcon />
+        </Button>
       )}
-      <div className="flex flex-wrap items-center gap-2">
-        {leftSlot ? <div className="w-full sm:w-auto">{leftSlot}</div> : null}
-        {onPickFiles && (
-          <>
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                // A FileList is live-bound to the input element: snapshot it into an array first, then clear value,
-                // otherwise the async onPickFiles (which may need to create a conversation first in draft mode) resumes with an empty list.
-                const picked = Array.from(e.target.files ?? []);
-                e.target.value = ""; // allow re-picking the same file
-                if (picked.length > 0) onPickFiles(picked);
-              }}
-            />
-            <Button
-              size="icon"
-              variant="ghost"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={disabled || uploading}
-              title={t("Upload files")}
-            >
-              {uploading ? <Loader2Icon className="size-4 animate-spin" /> : <PaperclipIcon className="size-4" />}
-            </Button>
-          </>
+      {running ? (
+        // while a run is in flight the send button becomes a stop button —
+        // aborts just this session (the trigger queue keeps going).
+        <Button size="icon" variant="destructive" className="rounded-full" onClick={onStop} disabled={stopDisabled} title={t("Stop this run")}>
+          <Square className="size-3.5 fill-current" />
+        </Button>
+      ) : (
+        <Button
+          size="icon"
+          className="rounded-full"
+          onClick={onSend}
+          disabled={disabled || (!value.trim() && atts.length === 0)}
+          title={t("Send message")}
+          aria-label={t("Send message")}
+        >
+          <ArrowUpIcon />
+        </Button>
+      )}
+    </>
+  );
+  return (
+    <div className="px-3 pb-3">
+      <div className="flex flex-col gap-2 rounded-2xl border bg-background p-3 shadow-sm transition-colors focus-within:border-ring">
+        {atts.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {atts.map((a) => (
+              <div
+                key={a.path}
+                className="flex items-center gap-1.5 rounded-md border bg-muted/50 px-2 py-1 text-xs"
+                title={a.path}
+              >
+                <PaperclipIcon className="size-3 shrink-0 text-primary" />
+                <span className="max-w-[160px] truncate">{a.name}</span>
+                <span className="text-muted-foreground">{formatBytes(a.size)}</span>
+                {onRemoveAttachment && (
+                  <button
+                    type="button"
+                    className="ml-0.5 text-muted-foreground hover:text-foreground"
+                    onClick={() => onRemoveAttachment(a.path)}
+                    title={t("Remove")}
+                  >
+                    <XIcon className="size-3" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
         )}
         <MentionTextarea
-          className="max-h-40 min-h-10 min-w-0 flex-1 resize-none"
-          rows={1}
+          className="max-h-40 min-h-14 w-full resize-none border-0 bg-transparent px-1 py-1 shadow-none focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent"
+          rows={2}
           placeholder={placeholder}
           value={value}
           disabled={disabled && !(running && allowBtw)}
           onValueChange={onChange}
           onKeyDown={onKeyDown}
         />
-        {running && allowBtw && isBtwCommand(value) && (
-          <Button size="icon" onClick={onSend} aria-label={t("Send side question")} title={t("Send side question")}>
-            <ArrowUpIcon />
-          </Button>
-        )}
-        {running ? (
-          // while a run is in flight the send button becomes a stop button —
-          // aborts just this session (the trigger queue keeps going).
-          <Button size="icon" variant="destructive" onClick={onStop} disabled={stopDisabled} title={t("Stop this run")}>
-            <Square className="size-3.5 fill-current" />
-          </Button>
-        ) : (
-          <Button
-            size="icon"
-            onClick={onSend}
-            disabled={disabled || (!value.trim() && atts.length === 0)}
-            title={t("Send message")}
-            aria-label={t("Send message")}
-          >
-            <ArrowUpIcon />
-          </Button>
-        )}
+        <div className="flex items-center gap-1.5">
+          {leftSlot ? <div className="flex min-w-0 shrink items-center gap-1.5">{leftSlot}</div> : null}
+          {onPickFiles && (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  // A FileList is live-bound to the input element: snapshot it into an array first, then clear value,
+                  // otherwise the async onPickFiles (which may need to create a conversation first in draft mode) resumes with an empty list.
+                  const picked = Array.from(e.target.files ?? []);
+                  e.target.value = ""; // allow re-picking the same file
+                  if (picked.length > 0) onPickFiles(picked);
+                }}
+              />
+              <Button
+                size="icon"
+                variant="ghost"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={disabled || uploading}
+                title={t("Upload files")}
+              >
+                {uploading ? <Loader2Icon className="size-4 animate-spin" /> : <PaperclipIcon className="size-4" />}
+              </Button>
+            </>
+          )}
+          <div className="min-w-0 flex-1">{footer}</div>
+          {sendButton}
+        </div>
       </div>
     </div>
   );
 }
 
-// LLMProfileRow shows the active LLM config below the composer and lets the user
-// switch it via a Popover. `selected` is the profile id or null for default.
+function profileUsable(profile: LLMProfile | undefined) {
+  if (!profile) return false;
+  return profile.format === "ollama" || Boolean(profile.api_key_hint);
+}
+
+// LLMProfileRow is the model control in the composer toolbar. No saved key shows
+// 无; a usable profile shows its model id. `selected` null follows the active profile.
 function LLMProfileRow({
   profiles,
   selected,
@@ -278,72 +295,64 @@ function LLMProfileRow({
 }) {
   const [open, setOpen] = React.useState(false);
   const activeDefault = profiles.find((p) => p.is_default);
-  const current = selected != null ? profiles.find((p) => Number(p.id) === selected) : null;
-  const label = current
-    ? current.name
-    : activeDefault
-      ? t("Default ({name})", { name: activeDefault.name })
-      : t("Default");
+  const current = selected != null ? profiles.find((p) => Number(p.id) === selected) : activeDefault;
+  const ready = profileUsable(current);
+  const label = ready && current ? current.model || current.name : t("None");
 
   return (
-    <div className="flex min-w-0 shrink-0 items-center gap-1 px-1 pt-0.5 pb-1">
-      <ZapIcon className="text-muted-foreground/50 size-3 shrink-0" />
-      <span className="truncate text-muted-foreground/70 text-xs" title={label}>
-        {label}
-      </span>
+    <div className="flex min-w-0 items-center gap-1">
       <Popover open={open} onOpenChange={disabled ? undefined : setOpen}>
         <PopoverTrigger asChild>
           <button
             type="button"
             disabled={disabled}
-            className="flex shrink-0 items-center gap-0.5 text-primary text-xs hover:underline disabled:pointer-events-none disabled:opacity-40"
+            aria-label={t("Model")}
+            title={ready && current ? `${current.name} · ${current.model}` : t("None")}
+            className="inline-flex h-8 max-w-44 min-w-16 items-center gap-1 rounded-lg border bg-transparent px-2 text-xs hover:bg-accent disabled:pointer-events-none disabled:opacity-40"
           >
-            {t("Change")}
-            <ChevronDownIcon className="size-3" />
+            <span className="truncate">{label}</span>
+            <ChevronDownIcon className="size-3 shrink-0 opacity-60" />
           </button>
         </PopoverTrigger>
         <PopoverContent align="start" className="w-64 p-1">
-          <p className="text-muted-foreground px-2 py-1 text-[11px] font-medium">{t("Select an LLM profile")}</p>
-          {/* default option */}
-          <button
-            type="button"
-            onClick={() => {
-              onChange(null);
-              setOpen(false);
-            }}
-            className={cn(
-              "flex w-full flex-col rounded px-2 py-1.5 text-left hover:bg-accent",
-              selected == null && "bg-accent",
-            )}
-          >
-            <span className="text-sm">
-              {activeDefault ? t("Default ({name})", { name: activeDefault.name }) : t("Default")}
-            </span>
-            {activeDefault && (
-              <span className="text-muted-foreground text-[11px]">
-                {activeDefault.format} · {activeDefault.model}
-              </span>
-            )}
-          </button>
-          {profiles.map((p) => (
+          <p className="text-muted-foreground px-2 py-1 text-[11px] font-medium">{t("Model")}</p>
+          {profiles.length === 0 ? (
             <button
-              key={p.id}
               type="button"
+              className="flex w-full rounded px-2 py-1.5 text-left text-sm hover:bg-accent"
               onClick={() => {
-                onChange(Number(p.id));
                 setOpen(false);
+                window.dispatchEvent(new Event(OPEN_FIRST_RUN_KEY));
               }}
-              className={cn(
-                "flex w-full flex-col rounded px-2 py-1.5 text-left hover:bg-accent",
-                selected === Number(p.id) && "bg-accent",
-              )}
             >
-              <span className="text-sm">{p.name}</span>
-              <span className="text-muted-foreground text-[11px]">
-                {p.format} · {p.model}
-              </span>
+              {t("Enter an API key")}
             </button>
-          ))}
+          ) : (
+            profiles.map((p) => {
+              const usable = profileUsable(p);
+              const chosen = current != null && Number(p.id) === Number(current.id);
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => {
+                    onChange(Number(p.id));
+                    setOpen(false);
+                  }}
+                  className={cn(
+                    "flex w-full flex-col rounded px-2 py-1.5 text-left hover:bg-accent",
+                    chosen && "bg-accent",
+                  )}
+                >
+                  <span className="text-sm">{usable ? p.model || p.name : t("None")}</span>
+                  <span className="text-muted-foreground text-[11px]">
+                    {p.name}
+                    {usable ? "" : ` · ${t("Enter an API key")}`}
+                  </span>
+                </button>
+              );
+            })
+          )}
         </PopoverContent>
       </Popover>
       {rightSlot}
@@ -417,7 +426,7 @@ function DraftChat({
 
   const agentPicker = (
     <Select value={agentKey} onValueChange={setAgentKey}>
-      <SelectTrigger className="w-full sm:w-40">
+      <SelectTrigger className="h-8 w-36">
         <SelectValue placeholder={t("Select an agent…")} />
       </SelectTrigger>
       <SelectContent>
@@ -459,15 +468,19 @@ function DraftChat({
         onSend={send}
         disabled={sending || uploading || !agentKey}
         placeholder={t("Type a message, @ to reference records, Enter to send")}
-        leftSlot={agentPicker}
+        leftSlot={
+          <>
+            <LLMProfileRow
+              profiles={profiles}
+              selected={llmProfileId}
+              onChange={setLlmProfileId}
+              disabled={sending || uploading}
+            />
+            {agentPicker}
+          </>
+        }
         onPickFiles={pickFiles}
         uploading={uploading}
-      />
-      <LLMProfileRow
-        profiles={profiles}
-        selected={llmProfileId}
-        onChange={setLlmProfileId}
-        disabled={sending || uploading}
       />
     </>
   );
@@ -848,13 +861,15 @@ function ChatView({
         onPickFiles={pickFiles}
         onRemoveAttachment={(path) => setAttachments((p) => p.filter((x) => x.path !== path))}
         uploading={uploading}
-      />
-      <LLMProfileRow
-        profiles={profiles}
-        selected={currentProfileId}
-        onChange={changeProfile}
-        disabled={running || sending}
-        rightSlot={<TodoPopover seq={latestTodoSeq} fetchDetail={fetchDetail} />}
+        leftSlot={
+          <LLMProfileRow
+            profiles={profiles}
+            selected={currentProfileId}
+            onChange={changeProfile}
+            disabled={running || sending}
+            rightSlot={<TodoPopover seq={latestTodoSeq} fetchDetail={fetchDetail} />}
+          />
+        }
       />
     </SideQuestionWorkspace>
   );
@@ -1143,6 +1158,16 @@ export default function ChatPage() {
       .catch(() => {
         /* The conversation remains usable without profile labels. */
       });
+    const reloadProfiles = () => {
+      api
+        .llmProfiles()
+        .then(setProfiles)
+        .catch(() => {
+          /* Keep the last list if the refresh fails. */
+        });
+    };
+    window.addEventListener(LLM_PROFILES_CHANGED, reloadProfiles);
+    return () => window.removeEventListener(LLM_PROFILES_CHANGED, reloadProfiles);
   }, []);
 
   // One list poll supplies runtime state for all sidebar rows, including the

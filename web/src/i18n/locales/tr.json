@@ -871,6 +871,7 @@
   "Enter a valid domain or URL": "Geçerli bir alan adı veya URL girin",
   "Enter a valid domain or URL without spaces": "Boşluk içermeyen geçerli bir alan adı veya URL girin",
   "Enter a valid IP": "Geçerli bir IP girin",
+  "Enter an API key": "API anahtarı girin",
   "Enter Brave API Key": "Brave API Key girin",
   "Enter Tavily API Key (tvly-…)": "Tavily API Key girin (tvly-…)",
   "Enter the password again": "Parolayı yeniden girin",

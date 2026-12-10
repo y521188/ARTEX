@@ -1,16 +1,25 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { reviewHttp as http } from "@/lib/local-review";
+import { saveAndActivateProfile } from "@/lib/llm-profile-save";
 
 type Connection = { connected: boolean; provider: string; model: string };
 type Provider = { id: string; name: string };
 const webProviders = [{ id: "openai", name: "OpenAI" }, { id: "anthropic", name: "Anthropic" }];
+
+// Chat reads llm_profiles, not the review connection. A key saved on the welcome
+// page has to land in both places or the first conversation still has no model.
+const chatPresets: Record<string, { format: string; base_url: string; label: string }> = {
+  openai: { format: "openai-responses", base_url: "https://api.openai.com/v1", label: "OpenAI" },
+  anthropic: { format: "anthropic", base_url: "https://api.anthropic.com/v1", label: "Anthropic" },
+  deepseek: { format: "openai", base_url: "https://api.deepseek.com", label: "DeepSeek" },
+};
 
 function finishWelcome() {
   localStorage.setItem("artex:review-onboarding-complete", "1");
@@ -25,6 +34,7 @@ export default function EvidenceReviewPage({ connectionOnly = false }: { connect
   const [provider, setProvider] = useState("");
   const [query, setQuery] = useState("");
   const [key, setKey] = useState("");
+  const keyRef = useRef<HTMLInputElement>(null);
   const [models, setModels] = useState<string[]>([]);
   const [model, setModel] = useState("");
   const [material, setMaterial] = useState("");
@@ -84,11 +94,17 @@ export default function EvidenceReviewPage({ connectionOnly = false }: { connect
     }
   }
 
+  function typedKey() {
+    return (keyRef.current?.value ?? key).trim();
+  }
+
   function verify() {
+    const apiKey = typedKey();
+    if (apiKey) setKey(apiKey);
     return run(async () => {
       const result = await http<{ models: string[] }>("/review/models", {
         method: "POST",
-        body: JSON.stringify({ provider, api_key: key }),
+        body: JSON.stringify({ provider, api_key: apiKey }),
       });
       if (!result.models?.length) throw new Error("该密钥没有返回可用的文本模型。");
       setModels(result.models);
@@ -96,14 +112,26 @@ export default function EvidenceReviewPage({ connectionOnly = false }: { connect
   }
 
   function save() {
+    const apiKey = typedKey();
     return run(async () => {
       const current = await http<Connection>("/review/connection", {
         method: "PUT",
-        body: JSON.stringify({ provider, api_key: key, model }),
+        body: JSON.stringify({ provider, api_key: apiKey, model }),
       });
+      const preset = chatPresets[provider];
+      if (preset && apiKey && model.trim()) {
+        await saveAndActivateProfile({
+          name: `${preset.label} / ${model.trim()}`,
+          format: preset.format,
+          model: model.trim(),
+          base_url: preset.base_url,
+          api_key: apiKey,
+        });
+      }
       setConnection(current);
       setEditingConnection(false);
       setKey("");
+      if (keyRef.current) keyRef.current.value = "";
       setModels([]);
       setModel("");
       if (welcome) finishWelcome();
@@ -158,7 +186,9 @@ export default function EvidenceReviewPage({ connectionOnly = false }: { connect
             className="flex flex-col gap-4"
             onSubmit={(event) => {
               event.preventDefault();
-              if (busy || !provider || !key.trim()) return;
+              const apiKey = typedKey();
+              if (apiKey) setKey(apiKey);
+              if (busy || !provider || !apiKey) return;
               if (connectionOnly || model) void save();
               else void verify();
             }}
@@ -184,13 +214,18 @@ export default function EvidenceReviewPage({ connectionOnly = false }: { connect
               <div className="grid gap-2">
                 <Label htmlFor="review-key">API Key</Label>
                 <Input
+                  ref={keyRef}
                   id="review-key"
                   type="password"
+                  name="api_key"
                   autoFocus
-                  autoComplete="off"
-                  value={key}
+                  autoComplete="new-password"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  spellCheck={false}
+                  defaultValue={key}
                   disabled={busy}
-                  onChange={(event) => setKey(event.target.value)}
+                  onInput={(event) => setKey(event.currentTarget.value)}
                   required
                 />
               </div>
@@ -240,7 +275,7 @@ export default function EvidenceReviewPage({ connectionOnly = false }: { connect
               {selectedProvider && (
                 <>
                   <Button type="button" variant="ghost" disabled={busy} onClick={() => selectProvider("")}>更换服务商</Button>
-                  <Button type="submit" disabled={busy || (models.length ? !model : !key.trim())}>
+                  <Button type="submit" disabled={busy || (models.length > 0 && !model)}>
                     {busy ? "正在连接…" : connectionOnly ? "连接" : models.length ? "保存连接" : "验证连接"}
                   </Button>
                 </>

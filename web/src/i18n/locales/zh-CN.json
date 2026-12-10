@@ -871,6 +871,7 @@
   "Enter a valid domain or URL": "请输入有效域名或 URL",
   "Enter a valid domain or URL without spaces": "请输入不含空格的有效域名或 URL",
   "Enter a valid IP": "请输入有效 IP",
+  "Enter an API key": "填写 API Key",
   "Enter Brave API Key": "输入 Brave API Key",
   "Enter Tavily API Key (tvly-…)": "输入 Tavily API Key（tvly-…）",
   "Enter the password again": "再次输入密码",

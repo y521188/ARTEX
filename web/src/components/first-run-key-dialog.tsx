@@ -18,6 +18,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { api } from "@/lib/api";
 import { auth } from "@/lib/auth";
+import { OPEN_FIRST_RUN_KEY, saveAndActivateProfile } from "@/lib/llm-profile-save";
 
 type Preset = {
   id: string;
@@ -60,8 +61,17 @@ export function FirstRunKeyDialog() {
   const [presetId, setPresetId] = React.useState("deepseek");
   const [model, setModel] = React.useState("deepseek-chat");
   const [baseUrl, setBaseUrl] = React.useState(PRESETS[0].baseUrl);
-  const [apiKey, setApiKey] = React.useState("");
   const [saving, setSaving] = React.useState(false);
+  const keyRef = React.useRef<HTMLInputElement>(null);
+
+  React.useEffect(() => {
+    const openDialog = () => {
+      setChecked(true);
+      setOpen(true);
+    };
+    window.addEventListener(OPEN_FIRST_RUN_KEY, openDialog);
+    return () => window.removeEventListener(OPEN_FIRST_RUN_KEY, openDialog);
+  }, []);
 
   React.useEffect(() => {
     if (auth.getCurrentUser()?.local !== true) return;
@@ -91,9 +101,13 @@ export function FirstRunKeyDialog() {
     setBaseUrl(next.baseUrl);
   }
 
-  async function save() {
+  async function save(event?: React.FormEvent) {
+    event?.preventDefault();
     if (saving) return;
-    if (!model.trim() || !apiKey.trim()) {
+    // Read the DOM value. Password managers fill the field without React onChange,
+    // which used to leave the button disabled and the key unsaved.
+    const typedKey = (keyRef.current?.value ?? "").trim();
+    if (!model.trim() || !typedKey) {
       toast.error("请填写模型和 API Key");
       return;
     }
@@ -103,18 +117,16 @@ export function FirstRunKeyDialog() {
     }
     setSaving(true);
     try {
-      const { id } = await api.saveLLMProfile({
+      await saveAndActivateProfile({
         name: `${preset.label} / ${model.trim()}`,
         format: preset.format,
         model: model.trim(),
         base_url: baseUrl.trim(),
-        api_key: apiKey.trim(),
-        streaming: true,
+        api_key: typedKey,
       });
-      await api.activateLLMProfile(String(id));
       toast.success("模型已连接");
       setOpen(false);
-      setApiKey("");
+      if (keyRef.current) keyRef.current.value = "";
     } catch (e) {
       toast.error(`保存失败：${(e as Error).message}`);
     } finally {
@@ -134,7 +146,7 @@ export function FirstRunKeyDialog() {
           </DialogDescription>
         </DialogHeader>
 
-        <div className="grid gap-4 py-2">
+        <form id="first-run-key-form" className="grid gap-4 py-2" onSubmit={save}>
           <div className="grid gap-1.5">
             <Label htmlFor="first-run-provider">服务商</Label>
             <Select value={presetId} onValueChange={choosePreset}>
@@ -178,22 +190,25 @@ export function FirstRunKeyDialog() {
           <div className="grid gap-1.5">
             <Label htmlFor="first-run-key">API Key</Label>
             <Input
+              ref={keyRef}
               id="first-run-key"
               type="password"
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
+              name="api_key"
               placeholder="sk-…"
-              autoComplete="off"
+              autoComplete="new-password"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              spellCheck={false}
             />
             <p className="text-xs text-muted-foreground">Key 只保存在本机数据库里，不会上传到别处。</p>
           </div>
-        </div>
+        </form>
 
         <DialogFooter className="gap-2 sm:justify-between">
           <Button type="button" variant="ghost" onClick={() => setOpen(false)} disabled={saving}>
             稍后再说
           </Button>
-          <Button type="button" onClick={save} disabled={saving || !model.trim() || !apiKey.trim()}>
+          <Button type="submit" form="first-run-key-form" disabled={saving}>
             {saving ? "保存中…" : "保存并继续"}
           </Button>
         </DialogFooter>
