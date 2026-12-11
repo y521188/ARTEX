@@ -1025,6 +1025,27 @@ DROP TRIGGER IF EXISTS trg_conversations_upd ON conversations;
 CREATE TRIGGER trg_conversations_upd BEFORE UPDATE ON conversations
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
+-- Workspaces group conversations and tasks by audit target ("one target = one
+-- workspace"), so the chat sidebar reads as targets instead of agent buckets.
+CREATE TABLE IF NOT EXISTS workspaces (
+    id          BIGSERIAL PRIMARY KEY,
+    name        TEXT NOT NULL,
+    target      TEXT NOT NULL DEFAULT '',
+    target_type TEXT NOT NULL DEFAULT 'none',
+    description TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+DROP TRIGGER IF EXISTS trg_workspaces_upd ON workspaces;
+CREATE TRIGGER trg_workspaces_upd BEFORE UPDATE ON workspaces
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- Binding is optional: NULL means the "未归类" bucket (kept, never hidden).
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS workspace_id BIGINT REFERENCES workspaces(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_conversations_workspace ON conversations(workspace_id) WHERE workspace_id IS NOT NULL;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS workspace_id BIGINT REFERENCES workspaces(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_tasks_workspace ON tasks(workspace_id) WHERE workspace_id IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS conversation_activities (
     id                 BIGSERIAL PRIMARY KEY,
     conversation_id    BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,

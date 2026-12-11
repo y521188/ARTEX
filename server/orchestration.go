@@ -356,11 +356,21 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 					}
 				}
 			}
+			// Audit-target inheritance: a task spawned from a chat thread that is
+			// filed under a workspace joins that workspace, so the sidebar's
+			// "one target = one workspace" stays true for spawned tasks too.
+			var workspaceID *int64
+			if convID := intercept.ConvIDFromContext(ctx); convID > 0 {
+				if wid, err := s.m.PG().ConversationWorkspaceID(convID); err == nil && wid > 0 {
+					workspaceID = &wid
+				}
+			}
 			t, err := s.m.CreateTaskWithOptions(a.Description, a.Goal, db.TaskCreateOptions{
 				SourceTaskIDs:        sourceIDs,
 				CompanyIDs:           companyIDs,
 				CompanyScopeByAgent:  true,
 				LLMProfileIDs:        llmIDs,
+				WorkspaceID:          workspaceID,
 				TimeoutSeconds:       a.TimeoutSeconds,
 				PlanHeartbeatSeconds: a.PlanHeartbeatSeconds,
 				InterceptRules:       blockRules,
@@ -611,7 +621,8 @@ func (s *Server) seedOrchestrationTools() {
 	s.unbindGoalMetDefault()
 	s.reseedGoalsPrompt()             // goals prompt gains the "extract operation constraints" step → old DBs append a new default version (one-time)
 	s.reseedMainAgentPrompt()         // mainagent prompt updated to orchestration-only (no shell/file/HTTP tools) → old DBs append a new default version (one-time)
-	s.reseedAutoPrompt()              // auto prompt hardened with explicit spawn_task(seed_first_intent=true) dispatch rules (one-time)
+	s.reseedAutoPrompt()              // auto prompt: console guide + workspace folder (one-time per flag)
+	s.ensureWorkspaceGuide()
 	s.reseedPlannerPrompt()           // planner prompt: rewrites the "zero intents" justification rules + adds quantitative acceptance checks (one-time)
 	s.reseedWorkerPrompt()            // worker prompt: adds the evidence bar for negative conclusions (one-time)
 	s.seedReporterAgent()             // seeds the "report writer" agent + tool bindings + finding trigger (one-time)
@@ -822,7 +833,7 @@ func (s *Server) reseedMainAgentPrompt() {
 // reseedAutoPrompt refreshes the Auto agent prompt to the hardened orchestration
 // default on existing DBs (once per flag; old versions remain in prompt history).
 func (s *Server) reseedAutoPrompt() {
-	const flag = "auto_prompt_orchestrator_v1"
+	const flag = "auto_prompt_guide_v3"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
@@ -842,7 +853,7 @@ func (s *Server) reseedAutoPrompt() {
 		log.Printf("[prompts] failed to refresh auto prompt to the new default: %v", err)
 		return
 	}
-	log.Printf("[prompts] auto prompt: appended a new default version (explicit dispatch rules, one-time)")
+	log.Printf("[prompts] auto prompt: appended a new default version (console guide and workspace folder, one-time)")
 }
 
 // reseedPlannerPrompt refreshes the planner prompt to [the current code default] — the default body was slimmed down and "restraint" demoted to

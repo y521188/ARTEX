@@ -123,9 +123,9 @@ import type {
   TrafficStreamDirection,
   TrafficStreamPage,
   UsageStats,
+  Workspace,
   WorkspaceFile,
-  WorkspaceListing,
-} from "@/lib/types";
+  WorkspaceListing,} from "@/lib/types";
 
 // Combined file data per attachment upload; matches maxChatUpload in server/chatupload.go.
 const MAX_CHAT_UPLOAD_BYTES = 512 * 1024 * 1024;
@@ -1283,8 +1283,23 @@ export const api = {
 
   // ---- conversations (chat page) ----
   conversations: () => get<{ conversations: Conversation[] }>("/conversations").then((r) => arr(r.conversations)),
-  createConversation: (agent_key: string, title = "", llm_profile_id?: number | null) =>
-    post<Conversation>("/conversations", { agent_key, title, llm_profile_id: llm_profile_id ?? null }),
+  createConversation: (agent_key: string, title = "", llm_profile_id?: number | null, workspace_id?: number | null) =>
+    post<Conversation>("/conversations", {
+      agent_key,
+      title,
+      llm_profile_id: llm_profile_id ?? null,
+      workspace_id: workspace_id ?? null,
+    }),
+  setConversationWorkspace: (id: number, workspace_id: number | null) =>
+    post<Conversation>(`/conversations/${id}/workspace`, { workspace_id }),
+
+  // ---- workspaces (audit targets) ----
+  workspaces: () => get<{ workspaces: Workspace[] }>("/workspaces").then((r) => arr(r.workspaces)),
+  createWorkspace: (name: string, target = "", description = "") =>
+    post<Workspace>("/workspaces", { name, target, description }),
+  updateWorkspace: (id: number, input: { name?: string; target?: string; description?: string }) =>
+    patch<Workspace>(`/workspaces/${id}`, input),
+  deleteWorkspace: (id: number) => del<{ deleted: number }>(`/workspaces/${id}`),
   updateConversation: (id: number, input: { title?: string; pinned?: boolean }) =>
     patch<Conversation>(`/conversations/${id}`, input),
   renameConversation: (id: number, title: string) => patch<Conversation>(`/conversations/${id}`, { title }),

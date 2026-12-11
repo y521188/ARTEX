@@ -50,14 +50,17 @@ GROUP BY c.id`)
 // Conversation is one ChatGPT-style chat thread bound to an agent key. It lives
 // independent of the pentest exploration graph — see schema.sql §I.
 type Conversation struct {
-	ID           int64      `json:"id"`
-	AgentKey     string     `json:"agent_key"`
-	Title        string     `json:"title"`
-	LLMProfileID *int64     `json:"llm_profile_id,omitempty"`
-	Pinned       bool       `json:"pinned"`
-	PinnedAt     *time.Time `json:"pinned_at,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
+	ID           int64  `json:"id"`
+	AgentKey     string `json:"agent_key"`
+	Title        string `json:"title"`
+	LLMProfileID *int64 `json:"llm_profile_id,omitempty"`
+	// WorkspaceID attaches the thread to an audit-target workspace (schema.sql §I).
+	// nil = the "未归类" bucket.
+	WorkspaceID *int64     `json:"workspace_id,omitempty"`
+	Pinned      bool       `json:"pinned"`
+	PinnedAt    *time.Time `json:"pinned_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
 	// TargetGate is the per-conversation opt-in of the approval gate for asset
 	// targets (a chat has no task). false (default) = no gate.
 	TargetGate bool `json:"target_gate"`
@@ -70,12 +73,16 @@ type ConversationPatch struct {
 	TargetGate *bool
 }
 
-const convCols = `id, agent_key, title, llm_profile_id, pinned_at, created_at, updated_at, target_gate`
+const convCols = `id, agent_key, title, llm_profile_id, workspace_id, pinned_at, created_at, updated_at, target_gate`
 
 func scanConv(row interface{ Scan(...any) error }) (Conversation, error) {
 	var c Conversation
+	var workspaceID sql.NullInt64
 	var pinnedAt sql.NullTime
-	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt, &c.TargetGate)
+	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &workspaceID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt, &c.TargetGate)
+	if workspaceID.Valid {
+		c.WorkspaceID = &workspaceID.Int64
+	}
 	if pinnedAt.Valid {
 		c.Pinned = true
 		c.PinnedAt = &pinnedAt.Time
@@ -92,18 +99,30 @@ func (d *DB) CreateConversation(agentKey, title string, llmProfileID *int64) (*C
 // CreateConversationGated is CreateConversation with the target-gate opt-in set
 // at creation.
 func (d *DB) CreateConversationGated(agentKey, title string, llmProfileID *int64, targetGate bool) (*Conversation, error) {
+	return d.CreateConversationInWorkspace(agentKey, title, llmProfileID, targetGate, nil)
+}
+
+// CreateConversationInWorkspace is CreateConversationGated with an optional
+// workspace binding (nil = 未归类).
+func (d *DB) CreateConversationInWorkspace(agentKey, title string, llmProfileID *int64, targetGate bool, workspaceID *int64) (*Conversation, error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 
+	if workspaceID != nil {
+		if _, err := tx.Exec(`UPDATE workspaces SET updated_at=now() WHERE id=$1`, *workspaceID); err != nil {
+			return nil, err
+		}
+	}
+
 	// Insert the child without a profile first. The new row is exclusively owned
 	// by this transaction before it takes a profile lock, matching DeleteProfile's
 	// child-row -> profile-row protocol.
 	c, err := scanConv(tx.QueryRow(`
-INSERT INTO conversations(agent_key, title, llm_profile_id, target_gate) VALUES ($1, $2, NULL, $3)
-RETURNING `+convCols, agentKey, title, targetGate))
+INSERT INTO conversations(agent_key, title, llm_profile_id, target_gate, workspace_id) VALUES ($1, $2, NULL, $3, $4)
+RETURNING `+convCols, agentKey, title, targetGate, workspaceID))
 	if err != nil {
 		return nil, err
 	}

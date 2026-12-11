@@ -235,7 +235,7 @@ func TestAutoBuiltinSeedsAndPromptContract(t *testing.T) {
 	}
 
 	autoPrompt := BuiltinPromptSeeds()["auto"]
-	for _, want := range []string{"spawn_task", "seed_first_intent=true", "add_task_hint", "set_goals", "set_constraints"} {
+	for _, want := range []string{"spawn_task", "seed_first_intent=true", "add_task_hint", "set_goals", "set_constraints", "read_workspace_file", "使用说明.md"} {
 		if !strings.Contains(autoPrompt, want) {
 			t.Errorf("autoDefaultTmpl missing %q", want)
 		}

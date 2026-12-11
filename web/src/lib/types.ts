@@ -771,8 +771,23 @@ export interface Conversation {
   agent_key: string;
   title: string;
   llm_profile_id?: number;
+  workspace_id?: number | null; // audit-target workspace; null = 未归类
   pinned?: boolean;
   pinned_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+// Workspace groups conversations and tasks by audit target ("one target = one
+// workspace"), the chat sidebar's top-level unit.
+export interface Workspace {
+  id: number;
+  name: string;
+  target: string;
+  target_type: "domain" | "ip" | "url" | "none";
+  description: string;
+  conversation_count: number;
+  task_count: number;
   created_at: string;
   updated_at: string;
 }

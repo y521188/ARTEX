@@ -27,6 +27,8 @@ func (s *Server) platformTools() []actool.CoreTool {
 		s.toolCreateMCP(),
 		s.toolUpdateMCP(),
 		s.toolDeleteAssetsByHost(),
+		s.toolListWorkspace(),
+		s.toolReadWorkspaceFile(),
 	}
 }
 
@@ -36,6 +38,7 @@ var platformToolKeys = []string{
 	"create_custom_tool", "update_custom_tool",
 	"create_mcp", "update_mcp",
 	"delete_assets_by_host",
+	"list_workspace", "read_workspace_file",
 }
 
 // ---- assets ----

@@ -7,6 +7,9 @@ import {
   Bot,
   ChevronDownIcon,
   ChevronRightIcon,
+  FolderInputIcon,
+  FolderPlus,
+  Globe,
   ListChecksIcon,
   Loader2Icon,
   MoreHorizontalIcon,
@@ -39,14 +42,27 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -57,13 +73,13 @@ import { intlLocale, t } from "@/i18n";
 import { mergeActivities } from "@/lib/activity-merge";
 import { api } from "@/lib/api";
 import { LLM_PROFILES_CHANGED, OPEN_FIRST_RUN_KEY } from "@/lib/llm-profile-save";
-import { nextSelectedIdForAgentFilter, resolveDraftAgentKey } from "@/lib/chat-agent-filter";
+import { resolveDraftAgentKey } from "@/lib/chat-agent-filter";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, removeLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { updateQuery } from "@/lib/navigation";
 import { isBtwCommand } from "@/lib/side-questions";
-import type { Activity, Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
+import type { Activity, Agent, ChatAttachment, Conversation, LLMProfile, Workspace } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 // HISTORY_PAGE is how many steps one history page loads: the latest page on open,
@@ -85,35 +101,45 @@ function conversationIsPinned(conversation: Conversation): boolean {
   return conversation.pinned ?? Boolean(conversation.pinned_at);
 }
 
-// AgentGroup is one collapsible section of the left rail: all unpinned
-// conversations of a single agent, newest activity first.
-interface AgentGroup {
+// WorkspaceGroup is one collapsible section of the left rail: the conversations
+// of a single audit-target workspace (or the 未归类 bucket), newest first.
+interface WorkspaceGroup {
   key: string;
   name: string;
+  target: string;
   conversations: Conversation[];
   runningCount: number;
 }
 
-// groupByAgent buckets conversations by agent, preserving the incoming order
-// both inside a group and across groups. The server already sorts by updated_at
-// DESC, so first-appearance order == most-recently-active group first.
-function groupByAgent(conversations: Conversation[], agentByKey: Map<string, Agent>): AgentGroup[] {
-  const groups = new Map<string, AgentGroup>();
+// Triggered report-writer threads ("Tool trigger · …") are recorder output, not
+// user chats: they live in one collapsed "自动记录" bucket so they stop flooding
+// the sidebar. Everything else is grouped by workspace_id, ungrouped last.
+function groupByWorkspace(conversations: Conversation[], workspaceByID: Map<number, Workspace>): WorkspaceGroup[] {
+  const groups = new Map<string, WorkspaceGroup>();
   for (const conversation of conversations) {
-    let group = groups.get(conversation.agent_key);
+    const workspace = conversation.workspace_id ? workspaceByID.get(conversation.workspace_id) : undefined;
+    const key = conversation.workspace_id ? `w:${conversation.workspace_id}` : "none";
+    let group = groups.get(key);
     if (!group) {
       group = {
-        key: conversation.agent_key,
-        name: agentByKey.get(conversation.agent_key)?.name || conversation.agent_key,
+        key,
+        name: workspace?.name || t("Unfiled"),
+        target: workspace?.target || "",
         conversations: [],
         runningCount: 0,
       };
-      groups.set(conversation.agent_key, group);
+      groups.set(key, group);
     }
     group.conversations.push(conversation);
     if (conversation.running) group.runningCount++;
   }
-  return [...groups.values()];
+  // Map iteration keeps first-appearance order (= server updated_at DESC), which
+  // is the order we want; just push the 未归类 bucket to the end.
+  return [...groups.values()].sort((a, b) => (a.key === "none" ? 1 : 0) - (b.key === "none" ? 1 : 0));
+}
+
+function isTriggeredConversation(conversation: Conversation): boolean {
+  return conversation.title.startsWith("Tool trigger ·");
 }
 
 // LiveBadge is the small pulsing "live" chip reused from the task's main-agent
@@ -368,11 +394,13 @@ function DraftChat({
   agents,
   profiles,
   defaultAgentKey = null,
+  workspaceId = null,
   onStarted,
 }: {
   agents: Agent[];
   profiles: LLMProfile[];
   defaultAgentKey?: string | null;
+  workspaceId?: number | null;
   onStarted: (c: Conversation, pending?: { input?: string; attachments?: ChatAttachment[] }) => void;
 }) {
   const [agentKey, setAgentKey] = React.useState(() => resolveDraftAgentKey("", agents, defaultAgentKey, true));
@@ -397,7 +425,7 @@ function DraftChat({
     if (!msg || !agentKey || sending) return;
     setSending(true);
     try {
-      const c = await api.createConversation(agentKey, "", llmProfileId);
+      const c = await api.createConversation(agentKey, "", llmProfileId, workspaceId);
       await api.sendConversationMessage(c.id, msg);
       onStarted(c);
     } catch (e) {
@@ -415,7 +443,7 @@ function DraftChat({
     if (files.length === 0 || !agentKey || uploading || sending) return;
     setUploading(true);
     try {
-      const c = await api.createConversation(agentKey, "", llmProfileId);
+      const c = await api.createConversation(agentKey, "", llmProfileId, workspaceId);
       const r = await api.chatUpload("session", `conv-${c.id}`, files);
       onStarted(c, { input, attachments: r.attachments });
     } catch (e) {
@@ -881,6 +909,7 @@ function ChatView({
 const ConversationItem = React.memo(function ConversationItem({
   conv,
   agent,
+  workspaces,
   showAgent = true,
   active,
   renaming,
@@ -891,6 +920,7 @@ const ConversationItem = React.memo(function ConversationItem({
   onCommitRename,
   onCancelRename,
   onTogglePinned,
+  onMoveToWorkspace,
   onDelete,
   selectionMode,
   selectedForDelete,
@@ -898,6 +928,7 @@ const ConversationItem = React.memo(function ConversationItem({
 }: {
   conv: Conversation;
   agent?: Agent;
+  workspaces: Workspace[];
   showAgent?: boolean;
   active: boolean;
   renaming: boolean;
@@ -908,6 +939,7 @@ const ConversationItem = React.memo(function ConversationItem({
   onCommitRename: (id: number, title: string) => void;
   onCancelRename: () => void;
   onTogglePinned: (conversation: Conversation) => void;
+  onMoveToWorkspace: (conversation: Conversation, workspaceID: number | null) => void;
   onDelete: (id: number) => void;
   selectionMode: boolean;
   selectedForDelete: boolean;
@@ -1017,6 +1049,25 @@ const ConversationItem = React.memo(function ConversationItem({
               {pinned ? <PinOffIcon /> : <PinIcon />}
               {pinned ? t("Unpin") : t("Pin")}
             </DropdownMenuItem>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>
+                <FolderInputIcon />
+                {t("Move to workspace")}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent>
+                <DropdownMenuRadioGroup
+                  value={conv.workspace_id ? String(conv.workspace_id) : "none"}
+                  onValueChange={(value) => onMoveToWorkspace(conv, value === "none" ? null : Number(value))}
+                >
+                  <DropdownMenuRadioItem value="none">{t("Unfiled")}</DropdownMenuRadioItem>
+                  {workspaces.map((workspace) => (
+                    <DropdownMenuRadioItem key={workspace.id} value={String(workspace.id)}>
+                      {workspace.name}
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
           <DropdownMenuGroup>
@@ -1045,47 +1096,90 @@ const ConversationItem = React.memo(function ConversationItem({
   );
 });
 
-// AgentGroupHeader is the sticky, clickable divider above one agent's rows:
-// collapse chevron, agent name, a running marker, and the row count.
-function AgentGroupHeader({
+// WorkspaceGroupHeader is the sticky divider above one workspace's rows:
+// collapse chevron, target name, the bound domain, row count, and (for a real
+// workspace) a menu with rename/delete.
+function WorkspaceGroupHeader({
   group,
   collapsed,
   hasActive,
   onToggle,
+  onRename,
+  onDelete,
 }: {
-  group: AgentGroup;
+  group: WorkspaceGroup;
   collapsed: boolean;
   hasActive: boolean;
   onToggle: (key: string) => void;
+  onRename?: () => void;
+  onDelete?: () => void;
 }) {
   return (
-    <button
-      type="button"
-      onClick={() => onToggle(group.key)}
-      aria-expanded={!collapsed}
-      title={collapsed ? t('Expand "{name}"', { name: group.name }) : t('Collapse "{name}"', { name: group.name })}
+    <div
       className={cn(
-        "sticky top-0 z-10 flex min-w-0 items-center gap-1.5 rounded-md bg-card px-1.5 py-1 text-left font-medium text-[11px] transition-colors hover:bg-accent/50",
+        "sticky top-0 z-10 flex min-w-0 items-center gap-1 rounded-md bg-card px-1.5 py-1 text-[11px] font-medium transition-colors",
         collapsed && hasActive ? "text-foreground" : "text-muted-foreground",
       )}
     >
-      <ChevronRightIcon className={cn("size-3 shrink-0 transition-transform", !collapsed && "rotate-90")} />
-      <Bot className="size-3 shrink-0" />
-      <span className="min-w-0 flex-1 truncate">{group.name}</span>
-      {collapsed && hasActive && (
-        <span
-          className="size-1.5 shrink-0 rounded-full bg-primary"
-          title={t("The current conversation is in this group")}
-        />
+      <button
+        type="button"
+        onClick={() => onToggle(group.key)}
+        aria-expanded={!collapsed}
+        title={collapsed ? t('Expand "{name}"', { name: group.name }) : t('Collapse "{name}"', { name: group.name })}
+        className="flex min-w-0 flex-1 items-center gap-1.5 rounded text-left hover:text-foreground"
+      >
+        <ChevronRightIcon className={cn("size-3 shrink-0 transition-transform", !collapsed && "rotate-90")} />
+        <Globe className="size-3 shrink-0" />
+        <span className="min-w-0 shrink-0 truncate">{group.name}</span>
+        {group.target && (
+          <span className="text-muted-foreground/70 min-w-0 flex-1 truncate font-normal">· {group.target}</span>
+        )}
+        {!group.target && <span className="min-w-0 flex-1" />}
+        {collapsed && hasActive && (
+          <span
+            className="size-1.5 shrink-0 rounded-full bg-primary"
+            title={t("The current conversation is in this group")}
+          />
+        )}
+        {group.runningCount > 0 && (
+          <Spinner
+            className="size-3 shrink-0"
+            aria-label={t("{count} conversations running", { count: group.runningCount })}
+          />
+        )}
+        <span className="shrink-0 tabular-nums opacity-60">{group.conversations.length}</span>
+      </button>
+      {(onRename || onDelete) && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              className="text-muted-foreground shrink-0"
+              aria-label={t('Manage workspace "{name}"', { name: group.name })}
+            >
+              <MoreHorizontalIcon />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuGroup>
+              {onRename && (
+                <DropdownMenuItem onSelect={onRename}>
+                  <PencilIcon />
+                  {t("Rename")}
+                </DropdownMenuItem>
+              )}
+              {onDelete && (
+                <DropdownMenuItem variant="destructive" onSelect={onDelete}>
+                  <Trash2Icon />
+                  {t("Delete")}
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
       )}
-      {group.runningCount > 0 && (
-        <Spinner
-          className="size-3 shrink-0"
-          aria-label={t("{count} conversations running", { count: group.runningCount })}
-        />
-      )}
-      <span className="shrink-0 tabular-nums opacity-60">{group.conversations.length}</span>
-    </button>
+    </div>
   );
 }
 
@@ -1093,7 +1187,14 @@ export default function ChatPage() {
   const [agents, setAgents] = React.useState<Agent[]>([]);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [convs, setConvs] = React.useState<Conversation[]>([]);
-  const [agentFilter, setAgentFilter] = React.useState<string | null>(null);
+  const [workspaces, setWorkspaces] = React.useState<Workspace[]>([]);
+  // Sidebar filter: null = every workspace, "none" = 未归类 only, "w:<id>" = one.
+  const [workspaceID] = useQueryState("w", "");
+  const workspaceFilter = /^\d+$/.test(workspaceID) ? workspaceID : null;
+  const [newWorkspaceOpen, setNewWorkspaceOpen] = React.useState(false);
+  const [newWorkspaceName, setNewWorkspaceName] = React.useState("");
+  const [newWorkspaceTarget, setNewWorkspaceTarget] = React.useState("");
+  const [creatingWorkspace, setCreatingWorkspace] = React.useState(false);
   const [conversationID] = useQueryState("c", "");
   const selectedId = /^[1-9]\d*$/.test(conversationID) ? Number(conversationID) : null;
   const setSelectedId = React.useCallback((next: React.SetStateAction<number | null>) => {
@@ -1145,6 +1246,97 @@ export default function ChatPage() {
       // Preserve the selected transcript and list on a transient poll failure.
     }
   }, []);
+  const reloadWorkspaces = React.useCallback(async () => {
+    try {
+      setWorkspaces(await api.workspaces());
+    } catch {
+      /* The sidebar still renders the 未归类 bucket without the workspace list. */
+    }
+  }, []);
+  React.useEffect(() => {
+    void reloadWorkspaces();
+  }, [reloadWorkspaces]);
+  const createWorkspace = React.useCallback(async () => {
+    const target = newWorkspaceTarget.trim();
+    const name = newWorkspaceName.trim() || target;
+    if (!name || creatingWorkspace) return;
+    setCreatingWorkspace(true);
+    try {
+      const ws = await api.createWorkspace(name, target);
+      setWorkspaces((current) => [ws, ...current]);
+      setNewWorkspaceOpen(false);
+      setNewWorkspaceName("");
+      setNewWorkspaceTarget("");
+      updateQuery({ w: String(ws.id) });
+      toast.success(t('Created workspace "{name}"', { name: ws.name }));
+    } catch (e) {
+      toast.error(t("Create workspace failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setCreatingWorkspace(false);
+    }
+  }, [newWorkspaceName, newWorkspaceTarget, creatingWorkspace]);
+
+  // Workspace editing (rename / retarget) and deletion share the same dialog.
+  const [editingWorkspace, setEditingWorkspace] = React.useState<Workspace | null>(null);
+  const [editWorkspaceName, setEditWorkspaceName] = React.useState("");
+  const [editWorkspaceTarget, setEditWorkspaceTarget] = React.useState("");
+  const [savingWorkspace, setSavingWorkspace] = React.useState(false);
+  const [deletingWorkspace, setDeletingWorkspace] = React.useState<Workspace | null>(null);
+  const [deletingWorkspaceBusy, setDeletingWorkspaceBusy] = React.useState(false);
+
+  const openWorkspaceEditor = React.useCallback((workspace: Workspace) => {
+    setEditingWorkspace(workspace);
+    setEditWorkspaceName(workspace.name);
+    setEditWorkspaceTarget(workspace.target);
+  }, []);
+
+  const saveWorkspace = React.useCallback(async () => {
+    if (!editingWorkspace || savingWorkspace) return;
+    setSavingWorkspace(true);
+    try {
+      const updated = await api.updateWorkspace(editingWorkspace.id, {
+        name: editWorkspaceName.trim(),
+        target: editWorkspaceTarget.trim(),
+      });
+      setWorkspaces((current) => current.map((ws) => (ws.id === updated.id ? updated : ws)));
+      setEditingWorkspace(null);
+      toast.success(t("Workspace saved"));
+    } catch (e) {
+      toast.error(t("Save workspace failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setSavingWorkspace(false);
+    }
+  }, [editingWorkspace, editWorkspaceName, editWorkspaceTarget, savingWorkspace]);
+
+  const removeWorkspace = React.useCallback(async () => {
+    if (!deletingWorkspace || deletingWorkspaceBusy) return;
+    setDeletingWorkspaceBusy(true);
+    try {
+      await api.deleteWorkspace(deletingWorkspace.id);
+      setWorkspaces((current) => current.filter((ws) => ws.id !== deletingWorkspace.id));
+      if (workspaceFilter === String(deletingWorkspace.id)) updateQuery({ w: "", approval: null });
+      setDeletingWorkspace(null);
+      void reloadConvs();
+      toast.success(t("Workspace deleted"));
+    } catch (e) {
+      toast.error(t("Delete workspace failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setDeletingWorkspaceBusy(false);
+    }
+  }, [deletingWorkspace, deletingWorkspaceBusy, workspaceFilter, reloadConvs]);
+
+  const moveConversation = React.useCallback(
+    async (conversation: Conversation, workspaceID: number | null) => {
+      try {
+        await api.setConversationWorkspace(conversation.id, workspaceID);
+        await reloadConvs();
+        void reloadWorkspaces();
+      } catch (e) {
+        toast.error(t("Move conversation failed: {error}", { error: (e as Error).message }));
+      }
+    },
+    [reloadConvs, reloadWorkspaces],
+  );
   React.useEffect(() => {
     api
       .agents()
@@ -1208,7 +1400,7 @@ export default function ChatPage() {
     }
   }, []);
 
-  const toggleAgentCollapsed = React.useCallback((key: string) => {
+  const toggleGroupCollapsed = React.useCallback((key: string) => {
     setCollapsedAgents((current) => {
       const next = new Set(current);
       if (!next.delete(key)) next.add(key);
@@ -1231,53 +1423,57 @@ export default function ChatPage() {
 
   const selected = React.useMemo(() => convs.find((c) => c.id === selectedId) ?? null, [convs, selectedId]);
   const agentByKey = React.useMemo(() => new Map(agents.map((agent) => [agent.key, agent])), [agents]);
+  const workspaceByID = React.useMemo(() => new Map(workspaces.map((workspace) => [workspace.id, workspace])), [workspaces]);
   const filteredConversations = React.useMemo(
-    () => (agentFilter === null ? convs : convs.filter((conversation) => conversation.agent_key === agentFilter)),
-    [convs, agentFilter],
+    () =>
+      workspaceFilter === null
+        ? convs
+        : convs.filter(
+            (conversation) => (conversation.workspace_id ? String(conversation.workspace_id) : "none") === workspaceFilter,
+          ),
+    [convs, workspaceFilter],
   );
   const visibleConversations = React.useMemo(
     () => filteredConversations.slice(0, visibleConversationCount),
     [filteredConversations, visibleConversationCount],
   );
   // Pinned rows stay a flat block above the groups (server order = pinned_at DESC);
-  // everything else is bucketed per agent, most-recently-active agent first.
+  // everything else is bucketed per workspace, most-recently-active first.
   const pinnedConversations = React.useMemo(
     () => visibleConversations.filter(conversationIsPinned),
     [visibleConversations],
   );
-  const agentGroups = React.useMemo(
+  // Report-writer "Tool trigger · …" threads are recorder output; they collapse
+  // into one auto-records bucket instead of cluttering a workspace.
+  const triggeredConversations = React.useMemo(
+    () => visibleConversations.filter(isTriggeredConversation),
+    [visibleConversations],
+  );
+  const workspaceGroups = React.useMemo(
     () =>
-      groupByAgent(
-        visibleConversations.filter((c) => !conversationIsPinned(c)),
-        agentByKey,
+      groupByWorkspace(
+        visibleConversations.filter((c) => !conversationIsPinned(c) && !isTriggeredConversation(c)),
+        workspaceByID,
       ),
-    [visibleConversations, agentByKey],
+    [visibleConversations, workspaceByID],
   );
   // conversation agents: custom agents + conversational built-ins (role=assistant,
   // e.g. Auto / penetration testing). The orchestration built-ins (goals/planner/mainagent/worker)
   // are task-specific and stay hidden from the chat page.
   const chatAgents = React.useMemo(() => agents.filter((a) => !a.builtin || a.role === "assistant"), [agents]);
-  const agentFilterOptions = React.useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const conversation of convs) {
-      counts.set(conversation.agent_key, (counts.get(conversation.agent_key) ?? 0) + 1);
-    }
-    // Include historical sources even if their Agent has since been disabled or deleted.
-    const keys = new Set([...chatAgents.map((agent) => agent.key), ...counts.keys()]);
-    if (agentFilter !== null) keys.add(agentFilter);
-    return [...keys]
-      .map((key) => ({ key, name: agentByKey.get(key)?.name || key, count: counts.get(key) ?? 0 }))
-      .sort((a, b) => a.name.localeCompare(b.name, intlLocale));
-  }, [convs, chatAgents, agentByKey, agentFilter]);
   const conversationCountLabel =
-    agentFilter === null
+    workspaceFilter === null
       ? t("{count} total", { count: convs.length })
       : `${filteredConversations.length} / ${convs.length}`;
 
-  function changeAgentFilter(key: string | null) {
-    setAgentFilter(key);
-    if (selectedId !== null && nextSelectedIdForAgentFilter(selectedId, convs, key) === null) {
-      selectConversation(null);
+  function changeWorkspaceFilter(key: string | null) {
+    updateQuery({ w: key ?? "", approval: null });
+    if (selectedId !== null) {
+      const conversation = convs.find((c) => c.id === selectedId);
+      if (conversation) {
+        const keyOf = conversation.workspace_id ? String(conversation.workspace_id) : "none";
+        if (key !== null && keyOf !== key) selectConversation(null);
+      }
     }
     setVisibleConversationCount(CONVERSATION_LIST_PAGE);
     setSelectedConversationIds(new Set());
@@ -1424,26 +1620,81 @@ export default function ChatPage() {
             <Button size="sm" className="w-full" onClick={() => selectConversation(null)}>
               <PlusIcon /> {t("New conversation")}
             </Button>
-            <Select
-              value={agentFilter === null ? "all" : `agent:${agentFilter}`}
-              onValueChange={(value) => changeAgentFilter(value === "all" ? null : value.slice(6))}
-              disabled={bulkDeleting}
-            >
-              <SelectTrigger size="sm" className="w-full min-w-0" aria-label={t("Filter conversations by agent")}>
-                <Bot />
-                <SelectValue placeholder={t("All agents")} />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  <SelectItem value="all">{t("All agents")}</SelectItem>
-                  {agentFilterOptions.map((agent) => (
-                    <SelectItem key={agent.key} value={`agent:${agent.key}`}>
-                      {agent.name} ({agent.count})
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
+            <div className="flex items-center gap-1">
+              <Select
+                value={workspaceFilter === null ? "all" : workspaceFilter === "none" ? "none" : `w:${workspaceFilter}`}
+                onValueChange={(value) => changeWorkspaceFilter(value === "all" ? null : value)}
+                disabled={bulkDeleting}
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="w-full min-w-0"
+                  aria-label={t("Filter conversations by workspace")}
+                >
+                  <Globe />
+                  <SelectValue placeholder={t("All workspaces")} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem value="all">{t("All workspaces")}</SelectItem>
+                    {workspaces.map((workspace) => (
+                      <SelectItem key={workspace.id} value={`w:${workspace.id}`}>
+                        {workspace.name} ({workspace.conversation_count})
+                      </SelectItem>
+                    ))}
+                    <SelectItem value="none">{t("Unfiled")}</SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="shrink-0 px-2"
+                onClick={() => setNewWorkspaceOpen((open) => !open)}
+                title={t("New workspace")}
+                aria-label={t("New workspace")}
+                aria-expanded={newWorkspaceOpen}
+              >
+                <FolderPlus />
+              </Button>
+            </div>
+            {newWorkspaceOpen && (
+              <form
+                className="flex flex-col gap-1.5 rounded-md border p-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void createWorkspace();
+                }}
+              >
+                <Input
+                  value={newWorkspaceName}
+                  onChange={(e) => setNewWorkspaceName(e.target.value)}
+                  placeholder={t("Workspace name")}
+                  aria-label={t("Workspace name")}
+                  autoFocus
+                />
+                <Input
+                  value={newWorkspaceTarget}
+                  onChange={(e) => setNewWorkspaceTarget(e.target.value)}
+                  placeholder={t("Target domain or IP (optional)")}
+                  aria-label={t("Target domain or IP")}
+                />
+                <div className="flex justify-end gap-1">
+                  <Button type="button" size="sm" variant="ghost" onClick={() => setNewWorkspaceOpen(false)}>
+                    {t("Cancel")}
+                  </Button>
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={creatingWorkspace || (!newWorkspaceName.trim() && !newWorkspaceTarget.trim())}
+                  >
+                    {creatingWorkspace && <Spinner />}
+                    {t("Create")}
+                  </Button>
+                </div>
+              </form>
+            )}
             {convs.length > 0 &&
               (selectionMode ? (
                 <div className="flex items-center gap-2 px-1">
@@ -1492,14 +1743,14 @@ export default function ChatPage() {
               ))}
           </div>
           <ScrollArea
-            key={agentFilter === null ? "all" : `agent:${agentFilter}`}
+            key={workspaceFilter ?? "all"}
             type="auto"
             className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!"
           >
             <div className="flex min-w-0 flex-col gap-0.5 p-2">
               {filteredConversations.length === 0 && (
                 <p className="text-muted-foreground px-2 py-6 text-center text-xs">
-                  {agentFilter === null ? t("No conversations yet") : t("No conversations for this agent")}
+                  {workspaceFilter === null ? t("No conversations yet") : t("No conversations in this workspace")}
                 </p>
               )}
               {pinnedConversations.map((c) => (
@@ -1507,6 +1758,7 @@ export default function ChatPage() {
                   key={c.id}
                   conv={c}
                   agent={agentByKey.get(c.agent_key)}
+                  workspaces={workspaces}
                   active={selectedId === c.id}
                   renaming={renamingId === c.id}
                   renameText={renamingId === c.id ? renameText : ""}
@@ -1516,21 +1768,27 @@ export default function ChatPage() {
                   onCommitRename={commitRename}
                   onCancelRename={cancelRename}
                   onTogglePinned={togglePinned}
+                  onMoveToWorkspace={moveConversation}
                   onDelete={del}
                   selectionMode={selectionMode}
                   selectedForDelete={selectedConversationIds.has(c.id)}
                   onSelectedForDeleteChange={toggleConversationSelected}
                 />
               ))}
-              {agentGroups.map((group) => {
+              {workspaceGroups.map((group) => {
                 const collapsed = collapsedAgents.has(group.key);
+                const workspace = group.key.startsWith("w:")
+                  ? workspaceByID.get(Number(group.key.slice(2)))
+                  : undefined;
                 return (
                   <React.Fragment key={group.key}>
-                    <AgentGroupHeader
+                    <WorkspaceGroupHeader
                       group={group}
                       collapsed={collapsed}
                       hasActive={group.conversations.some((c) => c.id === selectedId)}
-                      onToggle={toggleAgentCollapsed}
+                      onToggle={toggleGroupCollapsed}
+                      onRename={workspace ? () => openWorkspaceEditor(workspace) : undefined}
+                      onDelete={workspace ? () => setDeletingWorkspace(workspace) : undefined}
                     />
                     {!collapsed &&
                       group.conversations.map((c) => (
@@ -1538,6 +1796,7 @@ export default function ChatPage() {
                           key={c.id}
                           conv={c}
                           agent={agentByKey.get(c.agent_key)}
+                          workspaces={workspaces}
                           showAgent={false}
                           active={selectedId === c.id}
                           renaming={renamingId === c.id}
@@ -1548,6 +1807,7 @@ export default function ChatPage() {
                           onCommitRename={commitRename}
                           onCancelRename={cancelRename}
                           onTogglePinned={togglePinned}
+                          onMoveToWorkspace={moveConversation}
                           onDelete={del}
                           selectionMode={selectionMode}
                           selectedForDelete={selectedConversationIds.has(c.id)}
@@ -1557,6 +1817,46 @@ export default function ChatPage() {
                   </React.Fragment>
                 );
               })}
+              {triggeredConversations.length > 0 && (
+                <React.Fragment>
+                  <WorkspaceGroupHeader
+                    group={{
+                      key: "auto-records",
+                      name: t("Auto records"),
+                      target: "",
+                      conversations: triggeredConversations,
+                      runningCount: triggeredConversations.filter((c) => c.running).length,
+                    }}
+                    collapsed={!collapsedAgents.has("auto-records")}
+                    hasActive={triggeredConversations.some((c) => c.id === selectedId)}
+                    onToggle={toggleGroupCollapsed}
+                  />
+                  {collapsedAgents.has("auto-records") &&
+                    triggeredConversations.map((c) => (
+                      <ConversationItem
+                        key={c.id}
+                        conv={c}
+                        agent={agentByKey.get(c.agent_key)}
+                        workspaces={workspaces}
+                        showAgent={false}
+                        active={selectedId === c.id}
+                        renaming={renamingId === c.id}
+                        renameText={renamingId === c.id ? renameText : ""}
+                        onSelect={selectConversation}
+                        onStartRename={startRename}
+                        onRenameText={setRenameText}
+                        onCommitRename={commitRename}
+                        onCancelRename={cancelRename}
+                        onTogglePinned={togglePinned}
+                        onMoveToWorkspace={moveConversation}
+                        onDelete={del}
+                        selectionMode={selectionMode}
+                        selectedForDelete={selectedConversationIds.has(c.id)}
+                        onSelectedForDeleteChange={toggleConversationSelected}
+                      />
+                    ))}
+                </React.Fragment>
+              )}
               {visibleConversationCount < filteredConversations.length && (
                 <Button
                   type="button"
@@ -1592,9 +1892,14 @@ export default function ChatPage() {
             <DraftChat
               agents={chatAgents}
               profiles={profiles}
-              defaultAgentKey={agentFilter}
+              defaultAgentKey={null}
+              workspaceId={workspaceFilter && workspaceFilter !== "none" ? Number(workspaceFilter) : null}
               onStarted={(c, pending) => {
-                if (agentFilter !== null && agentFilter !== c.agent_key) changeAgentFilter(null);
+                if (
+                  workspaceFilter !== null &&
+                  (c.workspace_id ? String(c.workspace_id) : "none") !== workspaceFilter
+                )
+                  changeWorkspaceFilter(null);
                 // Insert the new conversation immediately so `selected` resolves to
                 // it on this render (switching to ChatView right away, before the
                 // async reloadConvs lands); reloadConvs then reconciles titles etc.
@@ -1607,6 +1912,7 @@ export default function ChatPage() {
                 });
                 setSelectedId(c.id);
                 void reloadConvs();
+                void reloadWorkspaces();
               }}
             />
           )}
@@ -1636,6 +1942,77 @@ export default function ChatPage() {
             >
               {bulkDeleting && <Loader2Icon data-icon="inline-start" className="animate-spin" />}
               {bulkDeleting ? t("Deleting") : t("Confirm delete")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <Dialog
+        open={editingWorkspace !== null}
+        onOpenChange={(open) => {
+          if (!open) setEditingWorkspace(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>{t("Edit workspace")}</DialogTitle>
+          </DialogHeader>
+          <div className="flex flex-col gap-2">
+            <Input
+              value={editWorkspaceName}
+              onChange={(e) => setEditWorkspaceName(e.target.value)}
+              placeholder={t("Workspace name")}
+              aria-label={t("Workspace name")}
+              autoFocus
+            />
+            <Input
+              value={editWorkspaceTarget}
+              onChange={(e) => setEditWorkspaceTarget(e.target.value)}
+              placeholder={t("Target domain or IP (optional)")}
+              aria-label={t("Target domain or IP")}
+            />
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={() => setEditingWorkspace(null)}>
+              {t("Cancel")}
+            </Button>
+            <Button
+              type="button"
+              onClick={() => void saveWorkspace()}
+              disabled={savingWorkspace || !editWorkspaceName.trim()}
+            >
+              {savingWorkspace && <Spinner />}
+              {t("Save")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <AlertDialog
+        open={deletingWorkspace !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeletingWorkspace(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t('Delete workspace "{name}"?', { name: deletingWorkspace?.name ?? "" })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("Its conversations and tasks are kept and fall back to Unfiled.")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deletingWorkspaceBusy}>{t("Cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={deletingWorkspaceBusy}
+              onClick={(event) => {
+                event.preventDefault();
+                void removeWorkspace();
+              }}
+            >
+              {deletingWorkspaceBusy && <Spinner />}
+              {t("Delete")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

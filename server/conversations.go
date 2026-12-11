@@ -80,7 +80,8 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		AgentKey     string `json:"agent_key"`
 		Title        string `json:"title"`
 		LLMProfileID *int64 `json:"llm_profile_id"`
-		TargetGate   bool   `json:"target_gate"` // approval gate for asset targets, opt-in
+		TargetGate   bool   `json:"target_gate"`  // approval gate for asset targets, opt-in
+		WorkspaceID  *int64 `json:"workspace_id"` // audit-target workspace; null = 未归类
 	}
 	if !decodeConversationRequest(w, r, &req) {
 		return
@@ -117,7 +118,10 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf("Title must be at most %d characters", maxConversationTitleRunes))
 		return
 	}
-	c, err := pg.CreateConversationGated(req.AgentKey, title, req.LLMProfileID, req.TargetGate)
+	if !s.validateWorkspaceID(w, req.WorkspaceID) {
+		return
+	}
+	c, err := pg.CreateConversationInWorkspace(req.AgentKey, title, req.LLMProfileID, req.TargetGate, req.WorkspaceID)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
