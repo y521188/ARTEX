@@ -1,4 +1,4 @@
-﻿const { app, BrowserWindow, dialog } = require("electron");
+const { app, BrowserWindow, dialog } = require("electron");
 const { spawn } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -67,6 +67,7 @@ function createWindow() {
     autoHideMenuBar: true,
     backgroundColor: "#0b0b0c",
     title: "ARTEX",
+    icon: path.join(ROOT, "ARTEX.ico"),
     webPreferences: { contextIsolation: true, nodeIntegration: false },
   });
   win.loadURL(BASE + "/login");
