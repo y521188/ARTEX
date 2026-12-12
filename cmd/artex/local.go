@@ -210,6 +210,7 @@ func localHandler(st *localstore.Store) http.Handler {
 	mux.HandleFunc("GET /api/local/conversations", localConversationsHandler(st))
 	mux.HandleFunc("GET /api/local/conversations/{id}/messages", localMessagesHandler(st))
 	registerLocalTaskRoutes(mux, st)
+	newLocalWorkspacesAPI(st).register(mux)
 	mux.HandleFunc("GET /api/local/status", func(w http.ResponseWriter, r *http.Request) {
 		s, err := st.Status(r.Context())
 		if err != nil {

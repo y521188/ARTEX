@@ -40,6 +40,33 @@ func loadOrCreateSecretKey(root string) ([]byte, error) {
 	}
 }
 
+// replaceFile writes data to path atomically: a crash leaves either the old
+// file or the complete new one, never a truncated secret key.
+func replaceFile(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".artex-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpName, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
+}
+
 // seal returns nonce||AES-256-GCM ciphertext.
 func seal(key []byte, plaintext string) ([]byte, error) {
 	block, err := aes.NewCipher(key)

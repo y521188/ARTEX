@@ -30,7 +30,7 @@ import (
 
 // SchemaVersion is the current schema version, stored in PRAGMA user_version.
 // Bump it and add a branch in migrate when the table layout changes.
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS settings (
@@ -112,13 +112,17 @@ type Store struct {
 	secretKey []byte
 }
 
-// Conversation is one chat thread with the local agent.
+// Conversation is one chat thread with the local agent. WorkspaceID is 0 for
+// legacy threads that predate folder workspaces; Kind is "chat" by default and
+// "supervisor" for the one thread a workspace opens on.
 type Conversation struct {
-	ID        int64
-	Title     string
-	Agent     string
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID          int64
+	Title       string
+	Agent       string
+	WorkspaceID int64
+	Kind        string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 // Message is one user/assistant/tool turn inside a conversation.
@@ -180,6 +184,7 @@ type Status struct {
 	DBPath          string `json:"db_path"`
 	WorkspaceDir    string `json:"workspace_dir"`
 	Conversations   int    `json:"conversations"`
+	Workspaces      int    `json:"workspaces"`
 	Tasks           int    `json:"tasks"`
 	Findings        int    `json:"findings"`
 	ModelConfigured bool   `json:"model_configured"`
@@ -265,9 +270,33 @@ func (s *Store) migrate() error {
 		if _, err := tx.ExecContext(ctx, schemaSQL); err != nil {
 			return fmt.Errorf("apply local schema: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `PRAGMA user_version=1`); err != nil {
-			return fmt.Errorf("record schema version: %w", err)
+		version = 1
+	}
+	if version < 2 {
+		for _, stmt := range []string{
+			`CREATE TABLE IF NOT EXISTS workspaces (
+				id          INTEGER PRIMARY KEY AUTOINCREMENT,
+				name        TEXT NOT NULL DEFAULT '',
+				root_path   TEXT NOT NULL UNIQUE,
+				target_kind TEXT NOT NULL DEFAULT '',
+				target      TEXT NOT NULL DEFAULT '',
+				created_at  TEXT NOT NULL,
+				updated_at  TEXT NOT NULL
+			)`,
+			`ALTER TABLE conversations ADD COLUMN workspace_id INTEGER REFERENCES workspaces(id) ON DELETE CASCADE`,
+			`ALTER TABLE conversations ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat'`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS idx_conversations_supervisor
+				ON conversations(workspace_id) WHERE kind='supervisor'`,
+		} {
+			if _, err := tx.ExecContext(ctx, stmt); err != nil {
+				return fmt.Errorf("apply local schema v2: %w", err)
+			}
 		}
+	}
+	// Always record the version once the schema is up to date, so a v1 database
+	// that was just upgraded is not re-migrated on the next start.
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version=%d`, SchemaVersion)); err != nil {
+		return fmt.Errorf("record schema version: %w", err)
 	}
 	// The same writer lock protects first-time key creation across processes.
 	key, err := loadOrCreateSecretKey(s.root)
@@ -317,8 +346,8 @@ func (s *Store) GetConversation(ctx context.Context, id int64) (*Conversation, e
 	var c Conversation
 	var created, updated string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, title, agent, created_at, updated_at FROM conversations WHERE id=?`, id).
-		Scan(&c.ID, &c.Title, &c.Agent, &created, &updated)
+		`SELECT id, title, agent, COALESCE(workspace_id,0), kind, created_at, updated_at FROM conversations WHERE id=?`, id).
+		Scan(&c.ID, &c.Title, &c.Agent, &c.WorkspaceID, &c.Kind, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -335,7 +364,8 @@ func (s *Store) ListConversations(ctx context.Context, limit int) ([]Conversatio
 		limit = 100
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, title, agent, created_at, updated_at FROM conversations ORDER BY id DESC LIMIT ?`, limit)
+		`SELECT id, title, agent, COALESCE(workspace_id,0), kind, created_at, updated_at
+		 FROM conversations ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -344,7 +374,7 @@ func (s *Store) ListConversations(ctx context.Context, limit int) ([]Conversatio
 	for rows.Next() {
 		var c Conversation
 		var created, updated string
-		if err := rows.Scan(&c.ID, &c.Title, &c.Agent, &created, &updated); err != nil {
+		if err := rows.Scan(&c.ID, &c.Title, &c.Agent, &c.WorkspaceID, &c.Kind, &created, &updated); err != nil {
 			return nil, err
 		}
 		c.CreatedAt, c.UpdatedAt = parseTime(created), parseTime(updated)
@@ -682,6 +712,9 @@ func (s *Store) DeleteSecret(ctx context.Context, name string) error {
 func (s *Store) Status(ctx context.Context) (Status, error) {
 	st := Status{Root: s.root, DBPath: s.DBPath(), WorkspaceDir: s.WorkspaceDir()}
 	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM conversations`).Scan(&st.Conversations); err != nil {
+		return st, err
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM workspaces`).Scan(&st.Workspaces); err != nil {
 		return st, err
 	}
 	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM tasks`).Scan(&st.Tasks); err != nil {

@@ -23,6 +23,9 @@ web/next-env.d.ts
 .vscode/
 *.swp
 *.swo
+# local Go build caches / scratch output
+.gocache/
+.gotmp/
 
 # os
 .DS_Store

@@ -6,12 +6,17 @@ import {
   ArrowUpIcon,
   Bot,
   Check,
+  ChevronDown,
+  FolderOpen,
+  FolderPlus,
   Loader2Icon,
   MessageSquare,
   Plus,
   Settings2,
   Sparkles,
+  Trash2,
   User as UserIcon,
+  Wrench,
 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -28,6 +33,7 @@ type LocalStatus = {
   db_path: string;
   workspace_dir: string;
   conversations: number;
+  workspaces: number;
   tasks: number;
   findings: number;
   model_configured: boolean;
@@ -38,9 +44,14 @@ type LocalStatus = {
   version: string;
 };
 
-type LocalConversation = {
+type Workspace = {
   id: number;
-  title: string;
+  name: string;
+  root_path: string;
+  target_kind: string;
+  target: string;
+  supervisor_id: number;
+  conversation_count: number;
   created_at: string;
   updated_at: string;
 };
@@ -53,6 +64,16 @@ type LocalMessage = {
   created_at: string;
 };
 
+type Activity = {
+  kind?: string;
+  worker?: string;
+  tool?: string;
+  summary?: string;
+  detail?: string;
+  is_error?: boolean;
+  created_at: string;
+};
+
 const PROVIDERS = [
   { value: "deepseek", label: "DeepSeek", model: "deepseek-chat" },
   { value: "openai", label: "OpenAI", model: "gpt-4.1" },
@@ -60,8 +81,19 @@ const PROVIDERS = [
   { value: "compatible", label: "OpenAI 兼容", model: "your-model" },
 ] as const;
 
+const TARGET_KINDS = [
+  { value: "domain", label: "域名 / 网站" },
+  { value: "app", label: "应用" },
+  { value: "repo", label: "开源软件" },
+  { value: "other", label: "其他" },
+] as const;
+
 function providerLabel(value: string) {
   return PROVIDERS.find((p) => p.value === value)?.label ?? value;
+}
+
+function targetKindLabel(value: string) {
+  return TARGET_KINDS.find((k) => k.value === value)?.label ?? "";
 }
 
 async function localJSON<T>(path: string, init?: RequestInit): Promise<T> {
@@ -88,139 +120,186 @@ function timeLabel(value: string) {
   return date.toLocaleString(undefined, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
+function folderLabel(path: string) {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? path;
+}
+
+type StreamEvent = { event: string; payload: Record<string, unknown> };
+
+async function readSSE(res: Response, onEvent: (event: StreamEvent) => void) {
+  if (!res.ok || !res.body) {
+    let message = `${res.status}`;
+    try {
+      const body = (await res.json()) as { error?: string };
+      if (body.error) message = body.error;
+    } catch {
+      // keep status
+    }
+    throw new Error(message);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let index = buffer.indexOf("\n\n");
+    while (index >= 0) {
+      const chunk = buffer.slice(0, index);
+      buffer = buffer.slice(index + 2);
+      index = buffer.indexOf("\n\n");
+      let event = "message";
+      const dataLines: string[] = [];
+      for (const line of chunk.split("\n")) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+      }
+      if (dataLines.length) {
+        onEvent({ event, payload: JSON.parse(dataLines.join("\n")) as Record<string, unknown> });
+      }
+    }
+  }
+}
+
 export default function LocalAgentPage() {
   const [status, setStatus] = React.useState<LocalStatus | null>(null);
   const [error, setError] = React.useState("");
-  const [conversations, setConversations] = React.useState<LocalConversation[]>([]);
+  const [workspaces, setWorkspaces] = React.useState<Workspace[]>([]);
   const [activeID, setActiveID] = React.useState(0);
   const [messages, setMessages] = React.useState<LocalMessage[]>([]);
+  const [activities, setActivities] = React.useState<Activity[]>([]);
   const [streaming, setStreaming] = React.useState("");
   const [sending, setSending] = React.useState(false);
   const [draft, setDraft] = React.useState("");
   const [showSettings, setShowSettings] = React.useState(false);
+  const [showOpen, setShowOpen] = React.useState(false);
   const bottomRef = React.useRef<HTMLDivElement | null>(null);
 
-  const loadConversations = React.useCallback(async () => {
-    const list = await localJSON<LocalConversation[]>("/api/local/conversations");
-    setConversations(list);
+  const active = React.useMemo(() => workspaces.find((w) => w.id === activeID) ?? null, [workspaces, activeID]);
+
+  const loadWorkspaces = React.useCallback(async () => {
+    const list = await localJSON<Workspace[]>("/api/local/workspaces");
+    setWorkspaces(list);
     return list;
   }, []);
 
+  const loadMessages = React.useCallback(async (workspace: Workspace) => {
+    if (!workspace.supervisor_id) return;
+    setMessages(await localJSON<LocalMessage[]>(`/api/local/conversations/${workspace.supervisor_id}/messages`));
+  }, []);
+
+  const selectWorkspace = React.useCallback(
+    async (workspace: Workspace) => {
+      setActiveID(workspace.id);
+      setActivities([]);
+      setStreaming("");
+      setError("");
+      try {
+        await loadMessages(workspace);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [loadMessages],
+  );
+
   React.useEffect(() => {
-    localJSON<LocalStatus>("/api/local/status")
-      .then((s) => {
-        setStatus(s);
-        setShowSettings(!s.model_configured);
-        if (s.model_configured) void loadConversations();
-      })
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
-  }, [loadConversations]);
+    let cancelled = false;
+    (async () => {
+      try {
+        const next = await localJSON<LocalStatus>("/api/local/status");
+        if (cancelled) return;
+        setStatus(next);
+        setShowSettings(!next.model_configured);
+        if (next.model_configured) {
+          const list = await localJSON<Workspace[]>("/api/local/workspaces");
+          if (cancelled) return;
+          setWorkspaces(list);
+          if (list.length) await selectWorkspace(list[0]);
+        }
+      } catch (err) {
+        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectWorkspace]);
 
   React.useEffect(() => {
     bottomRef.current?.scrollIntoView({ block: "end" });
-  }, [messages, streaming]);
-
-  async function openConversation(id: number) {
-    setActiveID(id);
-    setStreaming("");
-    setError("");
-    try {
-      setMessages(await localJSON<LocalMessage[]>(`/api/local/conversations/${id}/messages`));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  function newChat() {
-    setActiveID(0);
-    setMessages([]);
-    setStreaming("");
-    setError("");
-    setDraft("");
-  }
+  }, [messages, streaming, activities]);
 
   async function send() {
     const text = draft.trim();
-    if (!text || sending || !status?.model_configured) return;
+    if (!text || sending || !status?.model_configured || !active) return;
     setDraft("");
     setError("");
-    setSending(true);
+    setActivities([]);
     setStreaming("");
+    setSending(true);
     const optimistic: LocalMessage = {
       id: -Date.now(),
-      conversation_id: activeID,
+      conversation_id: active.supervisor_id,
       role: "user",
       content: text,
       created_at: new Date().toISOString(),
     };
     setMessages((prev) => [...prev, optimistic]);
     try {
-      const res = await fetch("/api/local/chat", {
+      const res = await fetch(`/api/local/workspaces/${active.id}/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ conversation_id: activeID, message: text }),
+        body: JSON.stringify({ message: text }),
       });
-      if (!res.ok || !res.body) {
-        let message = `${res.status}`;
-        try {
-          const body = (await res.json()) as { error?: string };
-          if (body.error) message = body.error;
-        } catch {
-          // keep status
+      await readSSE(res, ({ event, payload }) => {
+        if (event === "activity") {
+          const kind = String(payload.kind ?? "");
+          if (kind === "text" || kind === "thinking") return;
+          setActivities((prev) => [...prev, payload as Activity]);
+        } else if (event === "done") {
+          const content = String(payload.content ?? "");
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: Number(payload.message_id ?? -Date.now()),
+              conversation_id: active.supervisor_id,
+              role: "assistant",
+              content,
+              created_at: new Date().toISOString(),
+            },
+          ]);
+        } else if (event === "error") {
+          throw new Error(String(payload.error ?? "model request failed"));
         }
-        throw new Error(message);
-      }
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      let answer = "";
-      let conversationID = activeID;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let index = buffer.indexOf("\n\n");
-        while (index >= 0) {
-          const chunk = buffer.slice(0, index);
-          buffer = buffer.slice(index + 2);
-          index = buffer.indexOf("\n\n");
-          let event = "message";
-          const dataLines: string[] = [];
-          for (const line of chunk.split("\n")) {
-            if (line.startsWith("event:")) event = line.slice(6).trim();
-            else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
-          }
-          if (!dataLines.length) continue;
-          const payload = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
-          if (event === "start") {
-            conversationID = Number(payload.conversation_id || conversationID);
-            setActiveID(conversationID);
-          } else if (event === "delta") {
-            answer += String(payload.text ?? "");
-            setStreaming(answer);
-          } else if (event === "error") {
-            throw new Error(String(payload.error ?? "model request failed"));
-          } else if (event === "done") {
-            answer = String(payload.content ?? answer);
-          }
-        }
-      }
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: -Date.now() - 1,
-          conversation_id: conversationID,
-          role: "assistant",
-          content: answer,
-          created_at: new Date().toISOString(),
-        },
-      ]);
-      setStreaming("");
-      setConversations(await loadConversations());
+      });
+      await loadMessages(active);
+      setWorkspaces(await loadWorkspaces());
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSending(false);
+      setStreaming("");
+    }
+  }
+
+  async function removeWorkspace(workspace: Workspace) {
+    if (!window.confirm(`从列表移除「${workspace.name}」？磁盘上的文件夹不会被删除。`)) return;
+    try {
+      const res = await fetch(`/api/local/workspaces/${workspace.id}`, { method: "DELETE" });
+      if (!res.ok) throw new Error(`${res.status}`);
+      const list = await loadWorkspaces();
+      if (workspace.id === activeID) {
+        if (list.length) await selectWorkspace(list[0]);
+        else {
+          setActiveID(0);
+          setMessages([]);
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -239,7 +318,8 @@ export default function LocalAgentPage() {
         onSaved={async (next) => {
           setStatus(next);
           setShowSettings(false);
-          await loadConversations();
+          const list = await loadWorkspaces();
+          if (list.length) await selectWorkspace(list[0]);
         }}
       />
     );
@@ -255,11 +335,11 @@ export default function LocalAgentPage() {
           <div className="flex items-center gap-2 text-sm font-semibold leading-none">
             ARTEX Local
             <Badge variant="secondary" className="h-5 rounded px-1.5 text-[10px] font-normal">
-              local
+              {workspaces.length} 个工作区
             </Badge>
           </div>
           <p className="mt-1 truncate text-xs text-muted-foreground">
-            {providerLabel(status.provider)} / {status.model} · {status.user}
+            {providerLabel(status.provider)} / {status.model} · 数据只保存在本机 SQLite
           </p>
         </div>
         <div className="ml-auto flex items-center gap-2">
@@ -267,64 +347,128 @@ export default function LocalAgentPage() {
             <Settings2 className="size-4" />
             模型设置
           </Button>
-          <Button variant="outline" size="sm" className="gap-1.5" onClick={newChat}>
-            <Plus className="size-4" />
-            新对话
+          <Button size="sm" className="gap-1.5" onClick={() => setShowOpen(true)}>
+            <FolderPlus className="size-4" />
+            打开文件夹
           </Button>
         </div>
       </header>
 
       <div className="flex min-h-0 flex-1">
-        <aside className="hidden w-64 shrink-0 border-r md:block">
-          <div className="flex h-10 items-center px-4 text-xs font-medium text-muted-foreground">
-            会话 · {conversations.length}
+        <aside className="hidden w-72 shrink-0 border-r md:flex md:flex-col">
+          <div className="flex h-10 items-center justify-between px-4 text-xs font-medium text-muted-foreground">
+            <span>工作区</span>
+            <button type="button" className="rounded p-1 hover:bg-accent" onClick={() => setShowOpen(true)} aria-label="打开文件夹">
+              <Plus className="size-3.5" />
+            </button>
           </div>
-          <ScrollArea className="h-[calc(100dvh-6rem)]">
+          <ScrollArea className="min-h-0 flex-1">
             <div className="space-y-1 p-2">
-              {conversations.length === 0 ? (
-                <p className="px-2 py-6 text-center text-xs text-muted-foreground">还没有会话</p>
+              {workspaces.length === 0 ? (
+                <div className="px-2 py-8 text-center text-xs text-muted-foreground">
+                  <FolderOpen className="mx-auto mb-2 size-6 opacity-60" />
+                  还没有工作区
+                  <br />
+                  打开一个文件夹开始
+                </div>
               ) : (
-                conversations.map((conversation) => (
-                  <button
-                    key={conversation.id}
-                    type="button"
-                    onClick={() => void openConversation(conversation.id)}
+                workspaces.map((workspace) => (
+                  <div
+                    key={workspace.id}
                     className={cn(
-                      "w-full rounded-md px-2.5 py-2 text-left transition-colors hover:bg-accent",
-                      activeID === conversation.id && "bg-accent",
+                      "group flex items-start gap-2 rounded-md px-2.5 py-2 transition-colors hover:bg-accent",
+                      activeID === workspace.id && "bg-accent",
                     )}
                   >
-                    <div className="flex items-center gap-2">
-                      <MessageSquare className="size-3.5 shrink-0 text-muted-foreground" />
-                      <span className="truncate text-sm">{conversation.title || "未命名会话"}</span>
-                    </div>
-                    <p className="mt-1 pl-5 text-[11px] text-muted-foreground">{timeLabel(conversation.updated_at)}</p>
-                  </button>
+                    <button type="button" className="min-w-0 flex-1 text-left" onClick={() => void selectWorkspace(workspace)}>
+                      <div className="flex items-center gap-2">
+                        <FolderOpen className="size-3.5 shrink-0 text-muted-foreground" />
+                        <span className="truncate text-sm font-medium">{workspace.name}</span>
+                      </div>
+                      <p className="mt-1 truncate pl-5 text-[11px] text-muted-foreground">{workspace.root_path}</p>
+                      {workspace.target ? (
+                        <p className="mt-0.5 truncate pl-5 text-[11px] text-muted-foreground">
+                          {targetKindLabel(workspace.target_kind) || "目标"} · {workspace.target}
+                        </p>
+                      ) : null}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="移除工作区"
+                      className="mt-1 hidden rounded p-1 text-muted-foreground hover:bg-background group-hover:block"
+                      onClick={() => void removeWorkspace(workspace)}
+                    >
+                      <Trash2 className="size-3.5" />
+                    </button>
+                  </div>
                 ))
               )}
             </div>
           </ScrollArea>
+          <div className="border-t p-3 text-[11px] leading-relaxed text-muted-foreground">
+            每个文件夹只有一个主管会话。工具调用与中间步骤会显示在这条会话里，不再生成一堆独立记录。
+          </div>
         </aside>
 
         <main className="flex min-w-0 flex-1 flex-col">
+          {active ? (
+            <div className="flex h-12 shrink-0 items-center gap-2 border-b px-4 text-xs text-muted-foreground">
+              <span className="truncate font-medium text-foreground">{active.name}</span>
+              {active.target_kind || active.target ? (
+                <Badge variant="outline" className="h-5 rounded px-1.5 text-[10px] font-normal">
+                  {targetKindLabel(active.target_kind) || "目标"} {active.target ? `· ${active.target}` : ""}
+                </Badge>
+              ) : null}
+              <span className="ml-auto truncate font-mono text-[11px]">{active.root_path}</span>
+            </div>
+          ) : null}
+
           <ScrollArea className="min-h-0 flex-1">
             <div className="mx-auto w-full max-w-3xl space-y-6 px-4 py-8">
-              {messages.length === 0 && !streaming ? (
+              {!active ? (
                 <div className="flex flex-col items-center justify-center py-24 text-center">
                   <div className="mb-3 flex size-12 items-center justify-center rounded-full bg-muted">
-                    <Sparkles className="size-5 text-muted-foreground" />
+                    <FolderPlus className="size-5 text-muted-foreground" />
                   </div>
-                  <h1 className="text-lg font-medium">这台电脑，就是你的 agent 工作台</h1>
+                  <h1 className="text-lg font-medium">先打开一个文件夹</h1>
                   <p className="mt-2 max-w-md text-sm text-muted-foreground">
-                    直接说你想做什么。对话保存在本机 SQLite，API Key 加密存在
-                    <code className="mx-1 rounded bg-muted px-1 py-0.5 text-xs">{status.root}</code>
-                    ，不会上传。
+                    这个文件夹就是工作目录。主管会话会记录它的审查目标（域名、应用或开源软件），并在这里直接操作里面的文件。
+                  </p>
+                  <Button className="mt-4 gap-1.5" onClick={() => setShowOpen(true)}>
+                    <FolderPlus className="size-4" />
+                    打开文件夹
+                  </Button>
+                </div>
+              ) : messages.length === 0 && !streaming && activities.length === 0 ? (
+                <div className="flex flex-col items-center justify-center py-24 text-center">
+                  <div className="mb-3 flex size-12 items-center justify-center rounded-full bg-muted">
+                    <MessageSquare className="size-5 text-muted-foreground" />
+                  </div>
+                  <h1 className="text-lg font-medium">{active.name} 的主管会话</h1>
+                  <p className="mt-2 max-w-md text-sm text-muted-foreground">
+                    直接说你想在这个文件夹里做什么。审查目标会随这条会话一起保存。
                   </p>
                 </div>
               ) : (
                 messages.map((message) => <MessageBubble key={message.id} role={message.role} content={message.content} />)
               )}
+
+              {activities.length > 0 ? (
+                <div className="space-y-1.5 rounded-lg border bg-muted/30 p-2.5">
+                  <p className="px-1 text-[11px] font-medium text-muted-foreground">执行步骤</p>
+                  {activities.map((activity, index) => (
+                    <ActivityRow key={`${activity.created_at}-${index}`} activity={activity} />
+                  ))}
+                </div>
+              ) : null}
+
               {streaming ? <MessageBubble role="assistant" content={streaming} streaming /> : null}
+              {sending && !streaming ? (
+                <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <Loader2Icon className="size-3.5 animate-spin" />
+                  正在处理…
+                </div>
+              ) : null}
               {error ? (
                 <div className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
                   {error}
@@ -345,21 +489,32 @@ export default function LocalAgentPage() {
                     void send();
                   }
                 }}
-                placeholder="给 ARTEX 发消息…（Enter 发送，Shift+Enter 换行）"
+                placeholder={active ? `在 ${active.name} 里发消息…（Enter 发送，Shift+Enter 换行）` : "先打开一个文件夹…"}
                 className="max-h-40 min-h-[44px] resize-none"
                 rows={1}
-                disabled={sending}
+                disabled={sending || !active}
               />
-              <Button size="icon" className="size-11 shrink-0" onClick={() => void send()} disabled={!draft.trim() || sending}>
+              <Button size="icon" className="size-11 shrink-0" onClick={() => void send()} disabled={!draft.trim() || sending || !active}>
                 {sending ? <Loader2Icon className="size-4 animate-spin" /> : <ArrowUpIcon className="size-4" />}
               </Button>
             </div>
             <p className="mx-auto mt-2 w-full max-w-3xl text-[11px] text-muted-foreground">
-              工具执行和文件访问还没接入；当前只是与模型对话。
+              文件读写与命令执行以该文件夹为工作目录；数据目录 {status.root}
             </p>
           </div>
         </main>
       </div>
+
+      {showOpen ? (
+        <OpenFolderDialog
+          onClose={() => setShowOpen(false)}
+          onCreated={async (workspace) => {
+            setShowOpen(false);
+            await loadWorkspaces();
+            await selectWorkspace(workspace);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -393,6 +548,128 @@ function MessageBubble({
         {content}
         {streaming ? <span className="ml-0.5 inline-block h-4 w-1 animate-pulse bg-current align-middle" /> : null}
       </div>
+    </div>
+  );
+}
+
+function ActivityRow({ activity }: { activity: Activity }) {
+  const label = activity.summary || activity.tool || activity.kind || "步骤";
+  return (
+    <details className="group rounded-md border bg-background/60 px-2.5 py-1.5 text-xs">
+      <summary className="flex cursor-pointer list-none items-center gap-2">
+        {activity.kind === "tool_use" || activity.tool ? (
+          <Wrench className="size-3.5 shrink-0 text-muted-foreground" />
+        ) : (
+          <ChevronDown className="size-3.5 shrink-0 -rotate-90 text-muted-foreground transition-transform group-open:rotate-0" />
+        )}
+        <span className={cn("truncate", activity.is_error && "text-destructive")}>{label}</span>
+        {activity.tool ? <span className="ml-auto shrink-0 font-mono text-[10px] text-muted-foreground">{activity.tool}</span> : null}
+      </summary>
+      {activity.detail ? (
+        <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/50 p-2 font-mono text-[11px] text-muted-foreground">
+          {activity.detail}
+        </pre>
+      ) : null}
+    </details>
+  );
+}
+
+function OpenFolderDialog({
+  onClose,
+  onCreated,
+}: {
+  onClose: () => void;
+  onCreated: (workspace: Workspace) => Promise<void>;
+}) {
+  const [name, setName] = React.useState("");
+  const [rootPath, setRootPath] = React.useState("");
+  const [targetKind, setTargetKind] = React.useState("domain");
+  const [target, setTarget] = React.useState("");
+  const [saving, setSaving] = React.useState(false);
+  const [error, setError] = React.useState("");
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    setError("");
+    try {
+      const workspace = await localJSON<Workspace>("/api/local/workspaces", {
+        method: "POST",
+        body: JSON.stringify({
+          name: name.trim(),
+          root_path: rootPath.trim(),
+          target_kind: targetKind,
+          target: target.trim(),
+        }),
+      });
+      await onCreated(workspace);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true">
+      <Card className="w-full max-w-lg">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-lg">
+            <FolderPlus className="size-4" />
+            打开文件夹
+          </CardTitle>
+          <CardDescription>工作区就是磁盘上的一个文件夹。主管会话会记住它要审查什么。</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={(e) => void submit(e)} className="space-y-4">
+            <div className="space-y-1.5">
+              <label className="text-sm font-medium">文件夹绝对路径</label>
+              <Input
+                value={rootPath}
+                onChange={(e) => setRootPath(e.target.value)}
+                placeholder="D:\\work\\target 或 /Users/me/target"
+                autoFocus
+              />
+              <p className="text-[11px] text-muted-foreground">文件夹不存在时会自动创建；同一个文件夹只能有一个工作区。</p>
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-sm font-medium">显示名称（可选）</label>
+              <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="默认使用文件夹名" />
+            </div>
+            <div className="grid gap-3 sm:grid-cols-[140px_1fr]">
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium">审查目标类型</label>
+                <Select value={targetKind} onValueChange={setTargetKind}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {TARGET_KINDS.map((kind) => (
+                      <SelectItem key={kind.value} value={kind.value}>
+                        {kind.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium">审查目标</label>
+                <Input value={target} onChange={(e) => setTarget(e.target.value)} placeholder="example.com / 某应用 / org/repo" />
+              </div>
+            </div>
+            {error ? <p className="text-sm text-destructive">{error}</p> : null}
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="ghost" onClick={onClose} disabled={saving}>
+                取消
+              </Button>
+              <Button type="submit" className="gap-2" disabled={saving || !rootPath.trim()}>
+                {saving ? <Loader2Icon className="size-4 animate-spin" /> : <FolderOpen className="size-4" />}
+                {saving ? "打开中…" : "打开"}
+              </Button>
+            </div>
+          </form>
+        </CardContent>
+      </Card>
     </div>
   );
 }
@@ -445,9 +722,7 @@ function ModelSetup({ status, onSaved }: { status: LocalStatus; onSaved: (next: 
               <Settings2 className="size-4" />
               连接模型
             </CardTitle>
-            <CardDescription>
-              Key 只保存在本机（AES-256 加密），不会上传到任何服务器。
-            </CardDescription>
+            <CardDescription>Key 只保存在本机（AES-256 加密），不会上传到任何服务器。</CardDescription>
           </CardHeader>
           <CardContent>
             <form onSubmit={(e) => void submit(e)} className="space-y-4">
