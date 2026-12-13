@@ -751,6 +751,7 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.leaseStatus(),
 		t.waitForLease(),
 		t.taskBriefTool(),
+		t.blockOnHuman(),
 		// The following tools are still [not given] to workers, reserved for
 		// planner/main (reading context, cross-work retrospection are planning duties; a
 		// worker only executes and writes back its single intent):

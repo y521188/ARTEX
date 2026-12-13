@@ -64,8 +64,17 @@ type TaskDTO struct {
 	CoverageEnabled    bool               `json:"coverage_enabled"` // asset coverage feature switch (fixed at creation)
 	PlanQuietMode      bool               `json:"plan_quiet_mode"`  // planner quiet-mode switch (#86), editable mid-run
 	TargetGate         bool               `json:"target_gate"`      // approval gate for asset targets, opt-in, editable mid-run
+	TargetKind         string             `json:"target_kind"`      // web (default) or local_app
+	HumanBlock         *HumanBlockDTO     `json:"human_block,omitempty"`
 	// Planner recovery state; task detail only, absent without a planner_progress row.
 	Planning *PlanningDTO `json:"planning,omitempty"`
+}
+
+// HumanBlockDTO is the operator handoff shown while a task is blocked_on_human.
+type HumanBlockDTO struct {
+	Ask     string `json:"ask"`
+	Expect  string `json:"expect"`
+	Surface string `json:"surface,omitempty"`
 }
 
 // PlanningDTO is a task's planner_progress row: state, why, the consecutive
@@ -138,6 +147,10 @@ func tokenTotalDTO(u db.TokenUsage) TokenTotalDTO {
 func taskDTO(t *Task, status string) TaskDTO {
 	lifecycle := t.lifecycleSnapshot()
 	llmState := t.llmStateSnapshot()
+	kind := lifecycle.TargetKind
+	if kind == "" {
+		kind = db.TargetKindWeb
+	}
 	sourceIDs := make([]string, 0, len(lifecycle.SourceTaskIDs))
 	for _, id := range lifecycle.SourceTaskIDs {
 		sourceIDs = append(sourceIDs, i64s(id))
@@ -171,7 +184,16 @@ func taskDTO(t *Task, status string) TaskDTO {
 		CoverageEnabled:    t.CoverageEnabled,
 		PlanQuietMode:      t.PlanQuietMode,
 		TargetGate:         t.targetGate.Load(),
+		TargetKind:         kind,
+		HumanBlock:         humanBlockDTO(lifecycle.HumanBlock),
 	}
+}
+
+func humanBlockDTO(block *db.HumanBlock) *HumanBlockDTO {
+	if block == nil {
+		return nil
+	}
+	return &HumanBlockDTO{Ask: block.Ask, Expect: block.Expect, Surface: block.Surface}
 }
 
 // completedRFC renders a unix completion time as RFC3339, or "" when unset (0).

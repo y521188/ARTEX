@@ -1,4 +1,6 @@
 # Optional Ghidra sidecar for static binary analysis (skills/ghidra, ghidra_* tools).
+# local_app tasks use this same overlay. If ghidra_status says the service is
+# not configured, the task stops in blocked_on_human and asks a person to start it.
 # Enable by adding this overlay to every compose command:
 #   docker compose -f docker-compose.yml -f docker-compose.ghidra.yml up -d
 # Without this overlay the main compose file is unchanged and the ghidra_* tools

@@ -60,10 +60,12 @@ type Task struct {
 	LLMRotate         bool `json:"llm_rotate,omitempty"`
 	rotateMu          sync.Mutex
 	rotateNext        int
-	LLMFailoverReason string  `json:"llm_failover_reason,omitempty"`
-	SourceTaskIDs     []int64 `json:"source_task_ids,omitempty"`
-	CompanyIDs        []int64 `json:"company_ids,omitempty"`
-	Status            string  `json:"status"` // persisted lifecycle status (done/failed/timeout are terminal; empty/other is derived from runtime state)
+	LLMFailoverReason string           `json:"llm_failover_reason,omitempty"`
+	SourceTaskIDs     []int64          `json:"source_task_ids,omitempty"`
+	CompanyIDs        []int64          `json:"company_ids,omitempty"`
+	Status            string           `json:"status"` // persisted lifecycle status (done/failed/timeout are terminal; empty/other is derived from runtime state)
+	TargetKind        string           `json:"target_kind,omitempty"`
+	HumanBlock        *pgdb.HumanBlock `json:"human_block,omitempty"`
 	// Task-level timeout (see docs/task-timeout-and-settle-design.md). DeadlineAt/FirstRunAt are unix seconds, 0 = unset/not yet run.
 	TimeoutSeconds       int                    `json:"timeout_seconds"`
 	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
@@ -115,6 +117,8 @@ type taskLifecycleState struct {
 	CompanyIDs    []int64
 	CategoryID    *int64
 	CategoryName  string
+	TargetKind    string
+	HumanBlock    *pgdb.HumanBlock
 }
 
 func (t *Task) lifecycleSnapshot() taskLifecycleState {
@@ -142,7 +146,17 @@ func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 		CompanyIDs:    append([]int64(nil), t.CompanyIDs...),
 		CategoryID:    cloneInt64Ptr(t.CategoryID),
 		CategoryName:  t.CategoryName,
+		TargetKind:    t.TargetKind,
+		HumanBlock:    cloneHumanBlock(t.HumanBlock),
 	}
+}
+
+func cloneHumanBlock(block *pgdb.HumanBlock) *pgdb.HumanBlock {
+	if block == nil {
+		return nil
+	}
+	copyBlock := *block
+	return &copyBlock
 }
 
 func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
@@ -166,6 +180,8 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.CompanyIDs = append(t.CompanyIDs[:0], state.CompanyIDs...)
 	t.CategoryID = cloneInt64Ptr(state.CategoryID)
 	t.CategoryName = state.CategoryName
+	t.TargetKind = state.TargetKind
+	t.HumanBlock = cloneHumanBlock(state.HumanBlock)
 	t.lifecycleMu.Unlock()
 }
 
@@ -1039,6 +1055,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		PlanQuietMode:   pt.PlanQuietMode,
 		CoverageEnabled: pt.CoverageEnabled,
 		FirstRunAt:      unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
+		TargetKind: pt.TargetKind, HumanBlock: cloneHumanBlock(pt.HumanBlock),
 		Store: store, Guard: guard.NewWithInterceptor(ic), TargetGuard: guard.NewTargetOnly(ic), notify: make(chan struct{}, 1),
 		interceptor: ic,
 	}
@@ -1112,6 +1129,7 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 	task.updateLifecycle(func(state *taskLifecycleState) {
 		state.Name = updated.Name
 		state.PinnedAt = unixOrZero(updated.PinnedAt)
+		state.TargetKind = updated.TargetKind
 	})
 	// Live switch (#86): runRound reads the flag per round, so the next
 	// planning round (edge or heartbeat) already respects the new value.
@@ -1437,6 +1455,7 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	        ELSE deadline_at
 	    END,
 	    paused_at=NULL,
+	    human_block=CASE WHEN $6='blocked_on_human' THEN NULL ELSE human_block END,
 	    -- A revive (terminal -> non-terminal) starts a new run: drop the previous
 	    -- run's end reason (e.g. budget) so it never marks the new one.
 	    end_reason=CASE
@@ -1476,6 +1495,50 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 			if deadlineAt.Valid {
 				state.DeadlineAt = deadlineAt.Time.Unix()
 			}
+			if expectedStatus == pgdb.StatusBlockedOnHuman {
+				state.HumanBlock = nil
+			}
+		})
+	}
+	m.mu.Unlock()
+	return nil
+}
+
+// BlockOnHuman parks a non-terminal task until a person replies. The pause clock
+// starts if it was not already paused, so the wait does not consume the timeout.
+func (m *Manager) BlockOnHuman(id string, block pgdb.HumanBlock) error {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(block)
+	if err != nil {
+		return err
+	}
+	var mode string
+	err = m.pg.QueryRow(`UPDATE tasks
+		SET status=$2, paused=true, queued=false, queued_at=NULL,
+		    paused_at=COALESCE(paused_at, now()), human_block=$3::jsonb
+		WHERE id=$1 AND deleted_at IS NULL
+		  AND status NOT IN ('done','failed','timeout')
+		RETURNING COALESCE(queue_mode,'')`, n, pgdb.StatusBlockedOnHuman, string(raw)).Scan(&mode)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("task %s is unavailable to wait on a person", id)
+	}
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	if t := m.tasks[id]; t != nil {
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.Status = pgdb.StatusBlockedOnHuman
+			state.Paused = true
+			state.Queued = false
+			state.QueuedAt = 0
+			state.QueueMode = mode
+			state.HumanBlock = cloneHumanBlock(&block)
 		})
 	}
 	m.mu.Unlock()

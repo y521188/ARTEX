@@ -205,6 +205,14 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 			}
 			continue
 		}
+		// A human handoff must not become a timeout. The resume path credits the
+		// wait back onto deadline_at; until then keep polling.
+		if e.m.TaskStatus(t.ID) == db.StatusBlockedOnHuman {
+			if sleepCtx(ctx, deadlinePollInterval) {
+				return
+			}
+			continue
+		}
 		if remaining := time.Until(time.Unix(dl, 0)); remaining > 0 {
 			nap := remaining
 			if nap > deadlineMaxSleep {

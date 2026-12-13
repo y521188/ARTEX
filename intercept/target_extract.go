@@ -43,7 +43,7 @@ var noTargetTools = toolSet(
 	"ghidra_status", "ghidra_analyze", "ghidra_job", "ghidra_functions",
 	"ghidra_decompile", "ghidra_strings", "ghidra_attack_surface",
 	// the operator runs the command, not the platform
-	"ask_operator",
+	"ask_operator", "block_on_human",
 	// the assistant reads the operator's own folder: paths, never a connection
 	"list_workspace", "read_workspace_file",
 	// recorded traffic

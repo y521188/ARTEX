@@ -158,6 +158,10 @@ type ToolSet struct {
 	strictGateConstant  *bool
 	worker              string
 	taskID              int64 // PG tasks.id; 0 when unknown (tests / orchestrator cross-task reads)
+	// auditKind is the task target_kind for this run. local_app enforces finding tags.
+	auditKind string
+	// humanBlock, when set, parks the task until a person replies. Nil in tests.
+	humanBlock func(HumanBlockRequest) error
 	// coverageDisabled mirrors tasks.coverage_enabled=false. Stored inverted so the
 	// zero value (all existing ToolSet constructions) means ENABLED — matching the
 	// DB default (true). When true: graphOverviewData drops the coverage block, the
@@ -1795,12 +1799,18 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			"items": obj(map[string]any{"traffic_id": str("a real traffic ID returned by traffic_search"), "role": map[string]any{"type": "string", "enum": []string{"baseline", "proof", "verification", "supporting"}}, "note": str("how this traffic supports the finding's conclusion")}, "traffic_id")},
 		"counterevidence":      str("optional: what you tested that did not work (variants, paths, or bypasses that were blocked or came back negative). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"confidence_rationale": str("optional: why the conclusion holds (which observation rules out the benign explanation). Fill it when your confidence is not high; omitting it never blocks reporting."),
+		"surface":              str("required on a local_app task: S static, W web, D dynamic, or R reverse. Omit on a web task."),
+		"confidence":           str("required on a local_app task: reproduced, code-level, design-risk, or unable. reproduced only after this run actually triggered it."),
+		"verdict":              str("required on a local_app task: reproduced, not-reproduced, or unable. A code reading is not-reproduced. Not finding something is not proof it is absent."),
 		"force_register":       map[string]any{"type": "boolean", "description": "optional: register even though the advisory duplicate check would suppress this finding. Use it only after a suppression when the new evidence is in fact a distinct defect (different endpoint, parameter or root cause); the suppression answer says so and names the finding it matched."},
 	}, "vulnclass", "severity", "summary"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		var a struct {
 			VulnClass, Name, Severity, Summary, Evidence string
 			Counterevidence                              string            `json:"counterevidence"`
 			ConfidenceRationale                          string            `json:"confidence_rationale"`
+			Surface                                      string            `json:"surface"`
+			Confidence                                   string            `json:"confidence"`
+			Verdict                                      string            `json:"verdict"`
 			ForceRegister                                bool              `json:"force_register"`
 			IntentID                                     json.RawMessage   `json:"intent_id"`
 			AssetIDs                                     []json.RawMessage `json:"asset_ids"`
@@ -1812,6 +1822,12 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		}
 		if t.ts == nil {
 			return actool.Errorf("report_finding requires a task context; from a platform conversation, hand the finding to the corresponding task via add_task_hint with the existing traffic_refs in the hint, and let the task agent register it. Already-registered findings can be bound later via bind_finding_traffic."), nil
+		}
+		if t.localAppAudit() {
+			if err := ValidateLocalAppFinding(a.Surface, a.Confidence, a.Verdict, a.Evidence); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			a.Evidence = FormatLocalAppEvidence(a.Surface, a.Confidence, a.Verdict, a.Evidence)
 		}
 		// Auto-binding off: ignore the evidence params instead of rejecting the call.
 		// stripTrafficParameters already removes them from the advertised schema, but
@@ -2871,6 +2887,7 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		// report_finding: if the planner itself has confirmed a finding during
 		// situational assessment, it can register it directly (same tool as the worker's).
 		t.addFinding(),
+		t.blockOnHuman(),
 		// list_companies: view the company list + scopes + asset counts (to get
 		// company_id / understand attribution scopes).
 		t.listCompanies(),

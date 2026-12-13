@@ -102,6 +102,8 @@ type Worker struct {
 	// it with a per-run data envelope (field=lessons) and appends it after the
 	// rendered system prompt. The server renders the text from outcome records.
 	lessonsBlock string
+	auditKindFn  func() string
+	humanBlock   func(HumanBlockRequest) error
 }
 
 // WorkerSessionID returns the stable transcript key used by a worker intent.
@@ -159,6 +161,19 @@ func (w *Worker) SetConstraintInject(fn func() bool) { w.injectConstraints = fn 
 // frames it as data. The server renders it from outcome records; it is never
 // editable through the prompt UI.
 func (w *Worker) SetLessonsBlock(block string) { w.lessonsBlock = block }
+
+// SetAuditKind supplies the live target_kind. Read at the start of each run.
+func (w *Worker) SetAuditKind(fn func() string) { w.auditKindFn = fn }
+
+// SetHumanBlock parks the task when the run calls block_on_human.
+func (w *Worker) SetHumanBlock(fn func(HumanBlockRequest) error) { w.humanBlock = fn }
+
+func (w *Worker) auditKind() string {
+	if w == nil || w.auditKindFn == nil {
+		return ""
+	}
+	return w.auditKindFn()
+}
 
 // wantConstraints reports whether constraint injection is enabled (default yes).
 func (w *Worker) wantConstraints() bool { return w.injectConstraints == nil || w.injectConstraints() }
@@ -564,6 +579,8 @@ func (w *Worker) ExecuteWithMessage(ctx context.Context, name string, taskID int
 
 func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
 	tsx := NewToolSet(ts, name)
+	tsx.SetAuditKind(w.auditKind())
+	tsx.SetHumanBlock(w.humanBlock)
 	tsx.SetFindingRecorder(w.findingRecorder)
 	tsx.SetTriageClient(w.triage)
 	tsx.SetTaskID(taskID)
@@ -630,6 +647,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	}
 	staticPart, dynamicTail := workerSystemParts(w.proxyAddr, w.proxyCACert, w.workDir, runDir)
 	dynamicTail += frameLessonsBlock(w.lessonsBlock)
+	if w.auditKind() == db.TargetKindLocalApp {
+		dynamicTail += LocalAppDiscipline
+	}
 	if w.wantConstraints() {
 		dynamicTail += constraintBlock(ts) // inject the operation constraints (if any) into the system prompt; the worker strictly obeys them during execution
 	}

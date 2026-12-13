@@ -1337,6 +1337,8 @@ func (s *Server) resolvedTaskStatus(t *Task) string {
 	switch {
 	case isTerminalStatus(lifecycle.Status):
 		return lifecycle.Status
+	case lifecycle.Status == db.StatusBlockedOnHuman:
+		return db.StatusBlockedOnHuman
 	case lifecycle.Queued:
 		return "queued"
 	case lifecycle.Paused || s.engine.IsPaused(t.ID):
@@ -1878,6 +1880,7 @@ type createTaskReq struct {
 	PlanQuietMode        *bool    `json:"plan_quiet_mode,omitempty"`   // planner quiet-mode switch (#86); omitted = default on; false = edge rounds always plan
 	TargetGate           *bool    `json:"target_gate,omitempty"`       // approval gate for asset targets; omitted/null defaults ON for scoped tasks (company_ids or intercept_rules) and OFF otherwise; pass false to explicitly opt out
 	WorkspaceID          *int64   `json:"workspace_id,omitempty"`      // audit-target workspace; omitted/null = 未归类
+	TargetKind           string   `json:"target_kind,omitempty"`       // web (default) or local_app; local_app is a read-only desktop-install audit
 	SeedFirstIntent      *bool    `json:"seed_first_intent,omitempty"` // issue one seed intent at creation (content = description + goal) so a worker can start right away without waiting for the first planner round; omitted/null = default off, the standard plan-then-execute flow. Pass true explicitly to enable (for CTF tasks often solved in one work, this skips the pre-start planner round).
 	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"`  // asset coverage feature; omitted/null = default on (true). false = disables coverage calculation/display/auto-accumulated scope + hides add_task_scope/list_untested_assets. company links are unaffected.
 	// InterceptRules: task-level asset interception/allow rules (entered at creation, stored in task_intercept_rules, never the global table).
@@ -1954,6 +1957,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	if !s.validateWorkspaceID(w, req.WorkspaceID) {
 		return
 	}
+	if _, err := db.NormalizeTargetKind(req.TargetKind); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
@@ -1963,6 +1970,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		InterceptRules:  interceptRules,
 		LLMRotate:       req.LLMRotate,
 		TargetGate:      req.TargetGate,
+		TargetKind:      req.TargetKind,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
@@ -1971,6 +1979,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, db.ErrTaskCompanyIDsInvalid) || errors.Is(err, db.ErrTaskCompanyNotFound) {
 			writeErr(w, 400, "linked company not found or invalid")
+			return
+		}
+		if errors.Is(err, db.ErrTargetKindInvalid) {
+			writeErr(w, 400, err.Error())
 			return
 		}
 		writeErr(w, 500, err.Error())
@@ -4589,6 +4601,9 @@ var (
 // one it answers with the rule handler and returns mode "rule" and the reply.
 // It fails with errTaskChatDeleting or errTaskChatBusy.
 func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, err error) {
+	if err := s.resumeBlockedTask(t, turn); err != nil {
+		return "", "", err
+	}
 	agentMessage := turn.AgentMessage
 	if agentMessage == "" {
 		agentMessage = turn.Message

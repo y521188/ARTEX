@@ -281,7 +281,7 @@ func (s *Server) seedFindingEvidenceSchema() {
 		if err := json.Unmarshal(obj["properties"], &properties); err != nil {
 			return
 		}
-		for _, name := range []string{"counterevidence", "confidence_rationale"} {
+		for _, name := range []string{"counterevidence", "confidence_rationale", "surface", "confidence", "verdict"} {
 			if len(properties[name]) == 0 {
 				continue
 			}

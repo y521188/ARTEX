@@ -29,6 +29,7 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		Pinned        *bool   `json:"pinned"`
 		PlanQuietMode *bool   `json:"plan_quiet_mode"`
 		TargetGate    *bool   `json:"target_gate"`
+		TargetKind    *string `json:"target_kind"`
 	}
 	if err := decode(w, r, &request); err != nil {
 		var tooLarge *http.MaxBytesError
@@ -39,9 +40,17 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if request.Name == nil && request.Pinned == nil && request.PlanQuietMode == nil && request.TargetGate == nil {
-		writeErr(w, http.StatusBadRequest, "at least one of name, pinned, plan_quiet_mode or target_gate must be provided")
+	if request.Name == nil && request.Pinned == nil && request.PlanQuietMode == nil && request.TargetGate == nil && request.TargetKind == nil {
+		writeErr(w, http.StatusBadRequest, "at least one of name, pinned, plan_quiet_mode, target_gate or target_kind must be provided")
 		return
+	}
+	if request.TargetKind != nil {
+		kind, err := db.NormalizeTargetKind(*request.TargetKind)
+		if err != nil || strings.TrimSpace(*request.TargetKind) == "" {
+			writeErr(w, http.StatusBadRequest, "target_kind must be web or local_app")
+			return
+		}
+		request.TargetKind = &kind
 	}
 	if request.Name != nil {
 		name := strings.TrimSpace(*request.Name)
@@ -55,7 +64,7 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		request.Name = &name
 	}
-	task, err := s.m.UpdateTaskMetadata(taskID, db.TaskPatch{Name: request.Name, Pinned: request.Pinned, PlanQuietMode: request.PlanQuietMode, TargetGate: request.TargetGate})
+	task, err := s.m.UpdateTaskMetadata(taskID, db.TaskPatch{Name: request.Name, Pinned: request.Pinned, PlanQuietMode: request.PlanQuietMode, TargetGate: request.TargetGate, TargetKind: request.TargetKind})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

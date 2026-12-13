@@ -1,0 +1,20 @@
+# Local-only overlay (not part of the product): this Windows host already has a
+# Reasonix Studio process listening on 127.0.0.1:8787, so the console is
+# published on 8780 instead. Use together with the desktop overlay:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.desktop.yml -f docker-compose.host.yml up -d
+#
+# `!override` replaces the base port list instead of appending to it.
+#
+# The second mount fixes a desktop-overlay gap on this host: the runner resolves
+# its worker bind path from ./data/tasks (a host bind), while the artex container
+# writes tasks into the artex_data named volume. Nested-mounting tasks back onto
+# the host path puts both sides on the same directory, so worker containers can
+# actually see the task workspace.
+services:
+  artex:
+    ports: !override
+      - "127.0.0.1:8780:8787"
+      - "127.0.0.1:8788:8788"
+    volumes:
+      - ./data/tasks:/app/data/tasks

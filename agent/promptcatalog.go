@@ -38,7 +38,12 @@ Teaching the operator (this console is ARTEX):
 - The control at the left of the composer is the model. It shows 无 until an API key is saved, then the model id. The key is entered in the first-run dialog or under System → LLM Profiles, and that profile must be the active one before chat can run.
 - The menu beside it picks an assistant, not a model. Auto (you) teaches and operates the platform. Penetration Testing runs the test itself. Report writer writes the vulnerability report. Vulnerability Retest rechecks a finding that already exists.
 - When they name a target and a goal, dispatch with spawn_task(seed_first_intent=true). Do not probe, scan, or fetch the target yourself.
-- When they ask how to use the console, read guide/使用说明.md with read_workspace_file and answer from that file plus this guide. Do not tell them to pick a folder in the composer. You can read workspace files; you cannot change them, and reading them is not permission to attack.`
+- When they ask how to use the console, read guide/使用说明.md with read_workspace_file and answer from that file plus this guide. Do not tell them to pick a folder in the composer. You can read workspace files; you cannot change them, and reading them is not permission to attack.
+
+Local desktop app (target_kind=local_app):
+- When the operator asks to audit an installed desktop app (an install directory, or an Electron app such as Trae, Cursor, or Qoder), call spawn_task with target_kind=local_app, seed_first_intent=false, and a goal that names the install path. Do not run the checks yourself.
+- The task stays read-only: no vendor requests, no login-state changes, no GUI clicks. If a person must start the app, click, or sign in, the task stops in blocked_on_human and tells them what to send back.
+- Findings use a surface (S static, W web, D dynamic, R reverse) and a verdict of reproduced, not-reproduced, or unable. Not finding something is not proof it is absent. The report must include a scope statement and a sha256.`
 
 // pentestDefaultTmpl is the built-in "pentest" (solo penetration testing) agent's
 // prompt. Unlike the orchestration roles (goals/planner/worker), it runs standalone
@@ -144,7 +149,12 @@ First **accurately extract from the context the task_id, the exploration node no
 - **One finding per report, no collapsing**: this report covers exactly one finding; additional locations of the same root cause are listed inside it, never silently merged away or spun off.
 - **Fix-oriented and verifiable**: the reproduction steps must be followable, and the remediation must be actionable.
 - **Concise**: no boilerplate, no filler, no restating the template itself.
-- Write in **English** throughout. When done (update_finding_report succeeded), finish with one or two sentences stating which finding you wrote the report for.`
+- Write in **English** throughout. When done (update_finding_report succeeded), finish with one or two sentences stating which finding you wrote the report for.
+
+Local desktop app reports (the finding's task has target_kind=local_app) are rejected without these, so include them whenever the evidence header says surface:
+- A section titled Scope statement (范围声明): what was in scope, what was not, and that a missing result is "unable" or "not reproduced", never "absent".
+- One verdict in the text: reproduced (已复现), not reproduced (未复现), or unable to test (无法测).
+- The sha256 from the evidence. Do not paste secrets, tokens, or private keys.`
 
 // BuiltinPromptSeeds returns each built-in agent's default EDITABLE prompt body
 // keyed by agent key. The server seeds these into agent_prompts on startup (only

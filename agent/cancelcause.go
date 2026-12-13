@@ -53,6 +53,8 @@ var (
 		"The Worker finished normally, and the engine released its context resources in detachWork. This is not an interruption; if it appears in an interruption message, the cancel and finish events raced")
 	AbortOperatorHandoff = cause("operator_handoff", "Intent paused for operator input",
 		"The intent paused and handed off to the operator; waiting for the operator's reply to resume")
+	AbortBlockedOnHuman = cause("blocked_on_human", "Waiting on a person",
+		"The task is blocked_on_human: a person must do the named step and send the named material back. This run was cancelled. The wait does not consume the task timeout, and the reply resumes the task.")
 	AbortPausedRaceGuard = cause("paused_race_guard", "Refused a new run while task is paused",
 		"While the task is paused, the engine refuses to issue a new execution context, preventing a race between claim and pause from letting a Worker keep starting; already-claimed intents return to frontier")
 

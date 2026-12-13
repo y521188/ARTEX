@@ -563,6 +563,10 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS plan_quiet_mode BOOLEAN NOT NULL DEFA
 -- Approval gate for asset targets, opt-in per task; backfills old databases. false (default) = no gate, behaviour unchanged.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS target_gate BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS target_gate_opt_out BOOLEAN NOT NULL DEFAULT false;
+-- local_app is a desktop-install audit; web stays the default so existing tasks are unchanged.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS target_kind TEXT NOT NULL DEFAULT 'web';
+-- Structured handoff while status is blocked_on_human: what the person must do, and what they send back.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS human_block JSONB;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS llm_rotate BOOLEAN NOT NULL DEFAULT false;
 -- Concurrency-limit hold state; backfills old databases. true=queued due to the concurrency limit, auto-starts when a slot frees up.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS queued BOOLEAN NOT NULL DEFAULT false;
@@ -1033,6 +1037,9 @@ CREATE TABLE IF NOT EXISTS workspaces (
     target      TEXT NOT NULL DEFAULT '',
     target_type TEXT NOT NULL DEFAULT 'none',
     description TEXT NOT NULL DEFAULT '',
+    -- Optional local folder this workspace is anchored to: chat agents run with
+    -- it as their file root and write experiment materials there.
+    root_path   TEXT NOT NULL DEFAULT '',
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
