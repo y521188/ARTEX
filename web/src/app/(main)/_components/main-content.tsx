@@ -7,7 +7,6 @@ import { usePathname } from "next/navigation";
 
 import { X } from "lucide-react";
 
-import { EncyclopediaInbox } from "@/components/encyclopedia-inbox";
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { useCurrentUser } from "@/hooks/use-current-user";
@@ -143,7 +142,6 @@ export function MainContent({ children }: { children: ReactNode }) {
                 {t("Version · {version}", { version })}
               </Link>
             )}
-            <EncyclopediaInbox />
             <LayoutControls />
             <ThemeSwitcher />
             <AccountSwitcher users={[currentUser]} />
