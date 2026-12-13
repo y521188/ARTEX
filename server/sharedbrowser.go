@@ -287,12 +287,37 @@ func findChromium() (string, error) {
 		sort.Slice(cands, func(i, j int) bool { return cands[i].rev > cands[j].rev })
 		return cands[0].path, nil
 	}
+	for _, p := range windowsChromeCandidates() {
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			return p, nil
+		}
+	}
 	for _, n := range []string{"chromium", "chromium-browser", "google-chrome", "chrome"} {
 		if p, err := exec.LookPath(n); err == nil {
 			return p, nil
 		}
 	}
 	return "", errors.New("no Chromium found: set ARTEX_BROWSER_EXECUTABLE or install Playwright's chromium")
+}
+
+// windowsChromeCandidates lists the usual Google Chrome installs. The shared
+// browser uses its own profile directory, so this does not open the person's
+// everyday Chrome window or their saved logins.
+func windowsChromeCandidates() []string {
+	if runtime.GOOS != "windows" {
+		return nil
+	}
+	var out []string
+	if la := os.Getenv("LOCALAPPDATA"); la != "" {
+		out = append(out, filepath.Join(la, "Google", "Chrome", "Application", "chrome.exe"))
+	}
+	for _, root := range []string{os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)")} {
+		if strings.TrimSpace(root) == "" {
+			continue
+		}
+		out = append(out, filepath.Join(root, "Google", "Chrome", "Application", "chrome.exe"))
+	}
+	return out
 }
 
 // sharedBrowserArgs builds the hardened Chromium command line:

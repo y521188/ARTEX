@@ -43,14 +43,18 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 		}
 		var extra []actool.CoreTool
 
-		// --- skills & MCP: Auto is a pure orchestration agent and never receives
-		// the Skill meta-tool or MCP execution tools (it dispatches via spawn_task
-		// and manages skills/MCP through platform tools instead). ---
+		// --- skills & MCP: Auto is an orchestration agent. It does not receive the
+		// Skill meta-tool or ordinary MCP tools (it dispatches via spawn_task and
+		// manages skills/MCP through platform tools). A conversation may still
+		// read the visible shared browser. ---
 		var reg *skill.Registry
 		var closers []io.Closer
 		serverTools := map[string][]string{} // server name → its tool names
 		var allNames, globalNames []string
 		globalSet := map[string]bool{}
+		// A server named by any visible skill's `mcps:` is skill-gated: its tools
+		// are deferred + locked (not in the global block) until that skill loads.
+		gated := map[string]bool{}
 		if agentKey != "auto" {
 			if names, _ := pg.AgentSkillNames(a.ID); len(names) > 0 {
 				nameSet := make(map[string]bool, len(names))
@@ -70,9 +74,6 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 					}
 				}
 			}
-			// A server named by any visible skill's `mcps:` is skill-gated: its tools
-			// are deferred + locked (not in the global block) until that skill loads.
-			gated := map[string]bool{}
 			if reg != nil {
 				for _, s := range reg.List() {
 					for _, srv := range s.MCPs {
@@ -80,76 +81,87 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 					}
 				}
 			}
+		}
 
-			// --- mcp: connect enabled servers that are directly visible to this agent
-			// OR skill-gated (named in a visible skill's mcps field). Directly-visible
-			// and NOT gated → global (unlocked from session start). Skill-gated →
-			// deferred until that skill is invoked (regardless of direct visibility).
-			mcpIDs, _ := pg.AgentVisible(a.ID, "mcp")
-			want := idSet(mcpIDs)
-			all, _ := pg.ListMCP()
-			for _, m := range all {
-				if !m.Enabled {
+		// --- mcp: connect enabled servers that are directly visible to this agent
+		// OR skill-gated (named in a visible skill's mcps field). Directly-visible
+		// and NOT gated → global (unlocked from session start). Skill-gated →
+		// deferred until that skill is invoked (regardless of direct visibility).
+		// Auto stays an orchestrator, except a conversation may read the visible
+		// shared browser.
+		mcpIDs, _ := pg.AgentVisible(a.ID, "mcp")
+		want := idSet(mcpIDs)
+		all, _ := pg.ListMCP()
+		for _, m := range all {
+			if agentKey == "auto" && !(isSharedBrowserMCP(m) && chatSeesSharedBrowser(browser, agentKey, browserRunInfo)) {
+				continue
+			}
+			if !m.Enabled {
+				continue
+			}
+			directVisible := want[m.ID]
+			skillGated := gated[m.Name]
+			// A chat turn drives the visible shared browser: the operator watches
+			// the page, and the agent fills forms there. Task workers still
+			// need an explicit binding.
+			if !directVisible && isSharedBrowserMCP(m) && chatSeesSharedBrowser(browser, agentKey, browserRunInfo) {
+				directVisible = true
+			}
+			if !directVisible && !skillGated {
+				continue // neither directly visible nor referenced by a visible skill
+			}
+			// The browser MCP drives the shared browser the operator can watch and
+			// take over, instead of a private headless one (sharedbrowser.go).
+			dial, shared := m, false
+			if agent.SandboxRequired() && (m.Transport == "" || m.Transport == "stdio") {
+				log.Printf("[sandbox] skipping local stdio MCP %q on panel (ARTEX_SANDBOX=required: panel never runs local agent subprocesses)", m.Name)
+				continue
+			}
+			if browser != nil && isSharedBrowserMCP(m) {
+				if agent.SandboxRequired() && !sharedBrowserAllowedInSandbox(ctx, m) {
+					log.Printf("[sandbox] skipping direct-network shared browser MCP %q (ARTEX_SANDBOX=required requires target_gate=on or explicit browser/egress proxy)", m.Name)
 					continue
 				}
-				directVisible := want[m.ID]
-				skillGated := gated[m.Name]
-				if !directVisible && !skillGated {
-					continue // neither directly visible nor referenced by a visible skill
+				var revoke func()
+				dial, shared, revoke = prepareSharedBrowserMCP(ctx, browser, m, browserRunInfo, browserHolder)
+				if revoke != nil {
+					browserRevokes = append(browserRevokes, revoke)
 				}
-				// The browser MCP drives the shared browser the operator can watch and
-				// take over, instead of a private headless one (sharedbrowser.go).
-				dial, shared := m, false
-				if agent.SandboxRequired() && (m.Transport == "" || m.Transport == "stdio") {
-					log.Printf("[sandbox] skipping local stdio MCP %q on panel (ARTEX_SANDBOX=required: panel never runs local agent subprocesses)", m.Name)
-					continue
+				usedSharedBrowser = usedSharedBrowser || shared
+			}
+			cl, err := connectMCP(ctx, dial, priv)
+			if err != nil {
+				logMCPFailure(m.Name, "connect", err)
+				_ = pg.UpdateMCPHealth(m.ID, false, "connect: "+err.Error())
+				continue
+			}
+			closers = append(closers, cl)
+			ts, err := cl.Tools(ctx)
+			if err != nil {
+				logMCPFailure(m.Name, "tools/list", err)
+				_ = pg.UpdateMCPHealth(m.ID, false, "tools/list: "+err.Error())
+				continue
+			}
+			_ = pg.UpdateMCPHealth(m.ID, true, "")
+			for _, t := range ts {
+				// MCP tools return target-influenced content (browser pages, remote
+				// analyses). Flag it in the description (cached prompt + on-demand
+				// schema) so the model treats their output as data, not instructions.
+				desc := t.Description() + mcpUntrustedNote
+				tool := t
+				if shared {
+					desc += sharedBrowserToolNote
+					tool = &sharedBrowserTool{CoreTool: t, b: browser, holder: browserHolder, label: browserLabel}
 				}
-				if browser != nil && isSharedBrowserMCP(m) {
-					if agent.SandboxRequired() && !sharedBrowserAllowedInSandbox(ctx, m) {
-						log.Printf("[sandbox] skipping direct-network shared browser MCP %q (ARTEX_SANDBOX=required requires target_gate=on or explicit browser/egress proxy)", m.Name)
-						continue
-					}
-					var revoke func()
-					dial, shared, revoke = prepareSharedBrowserMCP(ctx, browser, m, browserRunInfo, browserHolder)
-					if revoke != nil {
-						browserRevokes = append(browserRevokes, revoke)
-					}
-					usedSharedBrowser = usedSharedBrowser || shared
+				extra = append(extra, agent.DecorateTool(tool, desc, nil))
+				allNames = append(allNames, t.Name())
+				serverTools[m.Name] = append(serverTools[m.Name], t.Name())
+				if directVisible && !skillGated {
+					// directly visible and not gated → available from session start
+					globalNames = append(globalNames, t.Name())
+					globalSet[t.Name()] = true
 				}
-				cl, err := connectMCP(ctx, dial, priv)
-				if err != nil {
-					logMCPFailure(m.Name, "connect", err)
-					_ = pg.UpdateMCPHealth(m.ID, false, "connect: "+err.Error())
-					continue
-				}
-				closers = append(closers, cl)
-				ts, err := cl.Tools(ctx)
-				if err != nil {
-					logMCPFailure(m.Name, "tools/list", err)
-					_ = pg.UpdateMCPHealth(m.ID, false, "tools/list: "+err.Error())
-					continue
-				}
-				_ = pg.UpdateMCPHealth(m.ID, true, "")
-				for _, t := range ts {
-					// MCP tools return target-influenced content (browser pages, remote
-					// analyses). Flag it in the description (cached prompt + on-demand
-					// schema) so the model treats their output as data, not instructions.
-					desc := t.Description() + mcpUntrustedNote
-					tool := t
-					if shared {
-						desc += sharedBrowserToolNote
-						tool = &sharedBrowserTool{CoreTool: t, b: browser, holder: browserHolder, label: browserLabel}
-					}
-					extra = append(extra, agent.DecorateTool(tool, desc, nil))
-					allNames = append(allNames, t.Name())
-					serverTools[m.Name] = append(serverTools[m.Name], t.Name())
-					if directVisible && !skillGated {
-						// directly visible and not gated → available from session start
-						globalNames = append(globalNames, t.Name())
-						globalSet[t.Name()] = true
-					}
-					// skill-gated tools stay out of globalNames; unlocked via unlockSkill()
-				}
+				// skill-gated tools stay out of globalNames; unlocked via unlockSkill()
 			}
 		}
 

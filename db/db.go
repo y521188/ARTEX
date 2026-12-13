@@ -322,8 +322,10 @@ ON CONFLICT (agent_id, var_name) DO UPDATE
 		}
 		_ = d.SetSetting("interactive_shell_default_v1", "true")
 	}
-	// Seed the built-in browser (Playwright) MCP once — DISABLED by default (the
-	// user enables it when needed), no proxy by default. The traffic-capture
+	// Seed the built-in browser (Playwright) MCP once, no proxy by default. The
+	// row is inserted disabled, then browser_mcp_chat_v1 turns it on once so a
+	// conversation can read the visible browser. A later manual disable stays
+	// off. The traffic-capture
 	// toggle injects/strips
 	// the recording proxy + CA at runtime (server.Manager.syncBrowserMCPProxy).
 	// Insert only if absent so we never clobber user edits (args/env/enabled/
@@ -342,6 +344,14 @@ ON CONFLICT (name) DO NOTHING`,
 	}
 	if err := d.migrateStockBrowserMCP(); err != nil {
 		return fmt.Errorf("migrate browser mcp: %w", err)
+	}
+	// Conversations read the visible browser. Turn the seeded row on once;
+	// a later manual disable stays off.
+	if v, _, _ := d.GetSetting("browser_mcp_chat_v1"); v != "true" {
+		if _, err := d.Exec(`UPDATE mcp_servers SET enabled=true WHERE name='browser'`); err != nil {
+			return fmt.Errorf("enable browser mcp for chat: %w", err)
+		}
+		_ = d.SetSetting("browser_mcp_chat_v1", "true")
 	}
 	// NOTE: the placeholder ScopeSentry data-source MCP (empty URL + empty X-API-Key,
 	// disabled) is seeded directly in schema.sql §F so a raw `psql < schema.sql` init

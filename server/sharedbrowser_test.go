@@ -14,8 +14,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -109,6 +111,68 @@ func TestBrowserToolIsReadOnly(t *testing.T) {
 		if browserToolIsReadOnly(n) {
 			t.Errorf("%s acts on the page", n)
 		}
+	}
+}
+
+func TestWindowsChromeCandidates(t *testing.T) {
+	got := windowsChromeCandidates()
+	if runtime.GOOS != "windows" {
+		if len(got) != 0 {
+			t.Fatalf("non-windows candidates: %v", got)
+		}
+		return
+	}
+	if len(got) == 0 {
+		t.Fatal("expected Chrome install paths")
+	}
+	for _, p := range got {
+		if !strings.HasSuffix(strings.ToLower(filepath.ToSlash(p)), "/google/chrome/application/chrome.exe") {
+			t.Fatalf("unexpected candidate %s", p)
+		}
+	}
+}
+
+func TestBrowserMCPLaunchFallsBackToNpx(t *testing.T) {
+	cmd, args := browserMCPLaunch("other", []string{"--cdp-endpoint", "ws://x"})
+	if cmd != "other" || len(args) != 2 || args[0] != "--cdp-endpoint" {
+		t.Fatalf("unrelated command changed: %s %v", cmd, args)
+	}
+	if _, err := exec.LookPath("playwright-mcp"); err == nil {
+		cmd, args = browserMCPLaunch("playwright-mcp", []string{"--cdp-endpoint", "ws://x"})
+		if cmd != "playwright-mcp" {
+			t.Fatalf("installed binary should be kept, got %s", cmd)
+		}
+		return
+	}
+	if _, err := exec.LookPath("npx"); err != nil {
+		t.Skip("npx is not installed")
+	}
+	cmd, args = browserMCPLaunch("playwright-mcp", []string{"--cdp-endpoint", "ws://x"})
+	if cmd != "npx" || len(args) != 4 || args[0] != "-y" || args[1] != "@playwright/mcp" || args[2] != "--cdp-endpoint" {
+		t.Fatalf("npx fallback: %s %v", cmd, args)
+	}
+}
+
+func TestChatSeesSharedBrowser(t *testing.T) {
+	b := &sharedBrowser{}
+	chat := agent.RunInfo{SessionID: "conv-4"}
+	if !chatSeesSharedBrowser(b, "assistant", chat) {
+		t.Fatal("a conversation should drive the visible shared browser")
+	}
+	if chatSeesSharedBrowser(nil, "assistant", chat) {
+		t.Fatal("shared browser off")
+	}
+	if !chatSeesSharedBrowser(b, "auto", chat) {
+		t.Fatal("a conversation with auto can read the visible browser")
+	}
+	if chatSeesSharedBrowser(b, "auto", agent.RunInfo{TaskID: 3, SessionID: "conv-4"}) {
+		t.Fatal("a task run of auto does not drive the browser")
+	}
+	if chatSeesSharedBrowser(b, "assistant", agent.RunInfo{TaskID: 3, SessionID: "conv-4"}) {
+		t.Fatal("a task run keeps its own browser binding")
+	}
+	if chatSeesSharedBrowser(b, "assistant", agent.RunInfo{}) {
+		t.Fatal("a run with no conversation does not attach the browser")
 	}
 }
 

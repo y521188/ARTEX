@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os/exec"
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
@@ -16,7 +17,8 @@ import (
 // sharedBrowserToolNote is appended to the description of every browser MCP tool
 // while the shared browser is on, so the model knows the operator can see and
 // take over the page, and what to do at a CAPTCHA.
-const sharedBrowserToolNote = "\nThis browser is shared with the human operator, who watches it live and can take over. " +
+const sharedBrowserToolNote = "\nThis browser is the visible one in the console. The operator watches the same page. " +
+	"To fill a form: snapshot the page, then fill or type only into fields that snapshot shows. Do not guess selectors. The operator sees each change. " +
 	"At a CAPTCHA, a \"verify you are human\" page, an email/SMS code or a 2FA prompt: do not try to solve or bypass it; " +
 	"call ask_operator (attach a screenshot) and the operator completes it in this same browser, then continue after their reply."
 
@@ -105,6 +107,17 @@ func browserProfileScope(ri agent.RunInfo) string {
 		return "session-" + sanitizeProfileScope(ri.SessionID)
 	}
 	return "run-" + sanitizeProfileScope(uuid.NewString())
+}
+
+// chatSeesSharedBrowser reports whether a conversation should drive the visible
+// shared browser even when that agent has no browser MCP binding of its own.
+// Task workers stay on their existing binding. A task run of the auto
+// dispatcher has a task id, so it still does not attach the browser.
+func chatSeesSharedBrowser(b *sharedBrowser, agentKey string, ri agent.RunInfo) bool {
+	if b == nil || agentKey == "" {
+		return false
+	}
+	return ri.TaskID == 0 && strings.TrimSpace(ri.SessionID) != ""
 }
 
 // sanitizeProfileScope restricts a profile scope segment to [A-Za-z0-9_-]
@@ -242,8 +255,27 @@ func prepareSharedBrowserMCP(ctx context.Context, b *sharedBrowser, m *db.MCPSer
 		return m, false, nil
 	}
 	cp := *m
-	cp.Args = encodeJSON(sharedBrowserMCPArgs(args, endpoint))
+	launchCmd, launchArgs := browserMCPLaunch(cp.Command, sharedBrowserMCPArgs(args, endpoint))
+	cp.Command = launchCmd
+	cp.Args = encodeJSON(launchArgs)
 	return &cp, true, revoke
+}
+
+// browserMCPLaunch keeps an installed playwright-mcp binary. When that command
+// is not on PATH, the same arguments run through npx so a desktop machine can
+// still fill forms in the visible browser.
+func browserMCPLaunch(command string, args []string) (string, []string) {
+	if command != "playwright-mcp" {
+		return command, args
+	}
+	if _, err := exec.LookPath(command); err == nil {
+		return command, args
+	}
+	if _, err := exec.LookPath("npx"); err != nil {
+		return command, args
+	}
+	logExecOnce("[browser] playwright-mcp is not on PATH; starting it with npx @playwright/mcp")
+	return "npx", append([]string{"-y", "@playwright/mcp"}, args...)
 }
 
 // logSharedBrowserFallback logs a failed shared-browser start once per distinct
