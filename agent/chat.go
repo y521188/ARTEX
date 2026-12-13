@@ -124,6 +124,9 @@ func assembleChatTools(ctx context.Context, agentKey, workDir, proxyAddr, proxyC
 	if !isOrchestrationChatAgent(agentKey) {
 		tools = withWebFetch(ctx, tools, proxyAddr, proxyCACert) // WebFetch: routed through the recording proxy for tracing; loads the proxy CA to verify MITM-resigned HTTPS certificates; every redirect hop is gated
 	}
+	if !isOrchestrationChatAgent(agentKey) && RunInfoFrom(ctx).TaskID == 0 {
+		tools = append(tools, documentReviewTool())
+	}
 	return tools, def, cleanup
 }
 
