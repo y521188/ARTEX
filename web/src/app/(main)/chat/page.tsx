@@ -27,6 +27,7 @@ import { toast } from "sonner";
 import { ApprovalExecutionFocus, useApprovalFocus, useApprovalHistory } from "@/components/approval-execution-focus";
 import { MentionTextarea } from "@/components/mention-textarea";
 import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
+import { ChatDesk, DeskTools } from "@/components/chat-desk";
 import { TodoPopover } from "@/components/todo-popover";
 import { Transcript } from "@/components/transcript";
 import {
@@ -157,6 +158,7 @@ function LiveBadge() {
 // the agent picker, attachment button, model switch and send button sit in a
 // toolbar underneath, the same arrangement as the ZCode composer.
 function Composer({
+  draftOnly = false,
   value,
   onChange,
   onSend,
@@ -189,6 +191,7 @@ function Composer({
   onRemoveAttachment?: (path: string) => void;
   uploading?: boolean;
   allowBtw?: boolean;
+  draftOnly?: boolean;
 }) {
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const atts = attachments ?? [];
@@ -254,12 +257,13 @@ function Composer({
             ))}
           </div>
         )}
+        <DeskTools value={value} onChange={onChange} disabled={disabled && !draftOnly} />
         <MentionTextarea
           className="max-h-40 min-h-14 w-full resize-none border-0 bg-transparent px-1 py-1 shadow-none focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent"
           rows={2}
           placeholder={placeholder}
           value={value}
-          disabled={disabled && !(running && allowBtw)}
+          disabled={disabled && !draftOnly && !(running && allowBtw)}
           onValueChange={onChange}
           onKeyDown={onKeyDown}
         />
@@ -495,6 +499,7 @@ function DraftChat({
         onChange={setInput}
         onSend={send}
         disabled={sending || uploading || !agentKey}
+        draftOnly={!sending && !uploading && !agentKey}
         placeholder={t("Type a message, @ to reference records, Enter to send")}
         leftSlot={
           <>
@@ -1873,7 +1878,7 @@ export default function ChatPage() {
         </div>
 
         {/* right: chat view */}
-        <div className="bg-card flex min-w-0 flex-col overflow-hidden rounded-lg border">
+        <ChatDesk key={selected?.id ?? "draft"}>
           {selected ? (
             <ChatView
               key={selected.id}
@@ -1916,7 +1921,7 @@ export default function ChatPage() {
               }}
             />
           )}
-        </div>
+        </ChatDesk>
       </div>
       <AlertDialog open={bulkDeleteOpen} onOpenChange={setBulkDeleteOpen}>
         <AlertDialogContent>
