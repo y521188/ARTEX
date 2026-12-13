@@ -273,11 +273,32 @@ func clusterExists(dataPath string) bool {
 }
 
 func startExistingCluster(binDir, dataPath string, port int) error {
-	cmd := exec.Command(filepath.Join(binDir, "bin", "pg_ctl"), "start", "-w", "-t", "60", "-D", dataPath, "-o", fmt.Sprintf("-p %d", port))
+	// pg_ctl starts postgres as its child. With CombinedOutput the child
+	// inherits the stdout pipe and keeps it open after pg_ctl exits, so Wait
+	// blocks forever even though the server is already accepting connections.
+	// Send pg_ctl to its own log file (never share a handle with the server
+	// log: PostgreSQL opens that one itself and Windows refuses a second
+	// writer).
+	logPath := filepath.Join(filepath.Dir(dataPath), "pg-start.log")
+	ctlLogPath := filepath.Join(filepath.Dir(dataPath), "pg-ctl.log")
+	logf, logErr := os.OpenFile(ctlLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if logErr != nil {
+		return fmt.Errorf("embedded postgres: open start log %q: %w", ctlLogPath, logErr)
+	}
+	defer func() { _ = logf.Close() }()
+	cmd := exec.Command(filepath.Join(binDir, "bin", "pg_ctl"), "start", "-w", "-t", "60", "-D", dataPath, "-l", logPath, "-o", fmt.Sprintf("-p %d", port))
 	hideConsole(cmd)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		msg := strings.TrimSpace(string(out))
+	cmd.Stdout = logf
+	cmd.Stderr = logf
+	if err := cmd.Run(); err != nil {
+		_ = logf.Sync()
+		msg := ""
+		if b, readErr := os.ReadFile(logPath); readErr == nil {
+			msg = strings.TrimSpace(string(b))
+			if len(msg) > 4000 {
+				msg = msg[len(msg)-4000:]
+			}
+		}
 		if msg == "" {
 			return fmt.Errorf("embedded postgres: start existing cluster: %w", err)
 		}
