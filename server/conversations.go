@@ -581,6 +581,14 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		return
 	}
 	pg := s.m.pg
+	// A workspace opened as a local folder anchors this conversation's file
+	// tools and shell: experiment materials land in that folder instead of the
+	// server data directory.
+	if c.WorkspaceID != nil {
+		if ws, err := pg.GetWorkspace(*c.WorkspaceID); err == nil && ws != nil && strings.TrimSpace(ws.RootPath) != "" {
+			ca = ca.WithJobDir(ws.RootPath)
+		}
+	}
 	maxTurns := s.agentMaxTurns(c.AgentKey)
 	maxDuration := time.Duration(s.agentRunSeconds(c.AgentKey)) * time.Second
 	webSearch := false

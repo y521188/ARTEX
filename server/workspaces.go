@@ -1,7 +1,10 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -38,6 +41,7 @@ func (s *Server) pgCreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		Name        string `json:"name"`
 		Target      string `json:"target"`
 		Description string `json:"description"`
+		RootPath    string `json:"root_path"`
 	}
 	if !decodeConversationRequest(w, r, &req) {
 		return
@@ -57,7 +61,12 @@ func (s *Server) pgCreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "description is too long")
 		return
 	}
-	ws, err := pg.CreateWorkspace(req.Name, req.Target, req.Description)
+	rootPath, err := cleanWorkspaceRoot(req.RootPath)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	ws, err := pg.CreateWorkspace(req.Name, req.Target, req.Description, rootPath)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -79,11 +88,20 @@ func (s *Server) pgUpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 		Name        *string `json:"name"`
 		Target      *string `json:"target"`
 		Description *string `json:"description"`
+		RootPath    *string `json:"root_path"`
 	}
 	if !decodeConversationRequest(w, r, &req) {
 		return
 	}
-	ws, err := pg.UpdateWorkspace(id, req.Name, req.Target, req.Description)
+	if req.RootPath != nil {
+		cleaned, err := cleanWorkspaceRoot(*req.RootPath)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		req.RootPath = &cleaned
+	}
+	ws, err := pg.UpdateWorkspace(id, req.Name, req.Target, req.Description, req.RootPath)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -176,4 +194,26 @@ func (s *Server) validateWorkspaceID(w http.ResponseWriter, id *int64) bool {
 		return false
 	}
 	return true
+}
+
+// cleanWorkspaceRoot validates an optional local folder for a workspace. Empty
+// is allowed (no folder binding); otherwise the path must name an existing
+// directory, and is stored as an absolute path.
+func cleanWorkspaceRoot(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	abs, err := filepath.Abs(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid folder path: %v", err)
+	}
+	st, err := os.Stat(abs)
+	if err != nil {
+		return "", fmt.Errorf("folder does not exist: %s", abs)
+	}
+	if !st.IsDir() {
+		return "", fmt.Errorf("not a folder: %s", abs)
+	}
+	return abs, nil
 }

@@ -45,11 +45,19 @@ var confinedFileToolNames = map[string]func(*workRoot, json.RawMessage, *actool.
 // working directory under base (the data directory the agent's run directories
 // live in). Every agent kind builds its tool set from it.
 func defaultTools(base string) []actool.CoreTool {
+	return defaultToolsAt(base, false)
+}
+
+// defaultToolsAt is defaultTools with the option to let the file tools run at
+// base itself. Only a chat bound to a workspace folder needs that: the operator
+// picked the folder as the workspace, so its files live directly in it. Task
+// agents and plain chats keep the stricter rule and run strictly below base.
+func defaultToolsAt(base string, allowRoot bool) []actool.CoreTool {
 	all := actool.DefaultTools()
 	out := make([]actool.CoreTool, 0, len(all))
 	for _, t := range all {
 		if run, ok := confinedFileToolNames[t.Name()]; ok {
-			t = &confinedFileTool{CoreTool: t, base: base, run: run}
+			t = &confinedFileTool{CoreTool: t, base: base, run: run, allowRoot: allowRoot}
 		} else if t.Name() == "Bash" {
 			t = &sandboxBashTool{CoreTool: t}
 		}
@@ -62,8 +70,9 @@ func defaultTools(base string) []actool.CoreTool {
 // replaces only Call.
 type confinedFileTool struct {
 	actool.CoreTool
-	base string
-	run  func(*workRoot, json.RawMessage, *actool.ToolContext) (actool.Result, error)
+	base      string
+	allowRoot bool
+	run       func(*workRoot, json.RawMessage, *actool.ToolContext) (actool.Result, error)
 }
 
 func (t *confinedFileTool) Call(_ context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
@@ -79,7 +88,7 @@ func (t *confinedFileTool) Call(_ context.Context, in json.RawMessage, tc *actoo
 	// Every file system access of the call, from opening the working directory on,
 	// runs as the executor when the privilege drop is active (filetools_identity.go).
 	idErr := RunAsFileToolIdentity(func() {
-		w, oerr := openWorkRoot(t.base, dir)
+		w, oerr := openWorkRoot(t.base, dir, t.allowRoot)
 		if oerr != nil {
 			res = actool.Errorf(fmt.Sprintf("Error: %s cannot run: %v", t.Name(), oerr))
 			return
@@ -126,7 +135,7 @@ var (
 // (os.Root.OpenRoot), so a run directory the agent's shell replaced with a symlink
 // cannot move the root out of the parent workspace tree (to / or to the data
 // directory, for instance). Fails closed on any error.
-func openWorkRoot(base, dir string) (*workRoot, error) {
+func openWorkRoot(base, dir string, allowRoot bool) (*workRoot, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, errors.New("no working directory for this run")
 	}
@@ -139,7 +148,23 @@ func openWorkRoot(base, dir string) (*workRoot, error) {
 		return nil, err
 	}
 	rel, err := filepath.Rel(absBase, absDir)
-	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+	if err != nil {
+		return nil, errors.New("the working directory is not inside the data directory")
+	}
+	if rel == "." && allowRoot {
+		// A folder-bound chat runs in the folder the operator picked; that
+		// folder is the root, so its own files are inside it.
+		realBase, err := filepath.EvalSymlinks(absBase)
+		if err != nil {
+			return nil, fmt.Errorf("data directory: %w", err)
+		}
+		r, err := os.OpenRoot(realBase)
+		if err != nil {
+			return nil, fmt.Errorf("data directory: %w", err)
+		}
+		return &workRoot{Root: r, dir: absDir}, nil
+	}
+	if rel == "." || !filepath.IsLocal(rel) {
 		return nil, errors.New("the working directory is not inside the data directory")
 	}
 	realBase, err := filepath.EvalSymlinks(absBase)

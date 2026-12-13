@@ -16,6 +16,9 @@ type Workspace struct {
 	Target      string `json:"target"`
 	TargetType  string `json:"target_type"`
 	Description string `json:"description"`
+	// RootPath is the optional local folder the workspace is anchored to. When
+	// set, chat agents run with it as their file root (materials land there).
+	RootPath string `json:"root_path"`
 	// Counts are computed on list; they let the sidebar show per-workspace totals.
 	ConversationCount int       `json:"conversation_count"`
 	TaskCount         int       `json:"task_count"`
@@ -23,7 +26,7 @@ type Workspace struct {
 	UpdatedAt         time.Time `json:"updated_at"`
 }
 
-const workspaceCols = `id, name, target, target_type, description, created_at, updated_at`
+const workspaceCols = `id, name, target, target_type, description, root_path, created_at, updated_at`
 
 // NormalizeWorkspaceTarget accepts a pasted URL, "host:port", a bare host, or an
 // IP and returns (target, target_type) with the URL stripped to its host. Empty
@@ -53,12 +56,12 @@ func NormalizeWorkspaceTarget(raw string) (string, string) {
 
 func scanWorkspace(row interface{ Scan(...any) error }) (Workspace, error) {
 	var w Workspace
-	err := row.Scan(&w.ID, &w.Name, &w.Target, &w.TargetType, &w.Description, &w.CreatedAt, &w.UpdatedAt)
+	err := row.Scan(&w.ID, &w.Name, &w.Target, &w.TargetType, &w.Description, &w.RootPath, &w.CreatedAt, &w.UpdatedAt)
 	return w, err
 }
 
 // CreateWorkspace inserts a workspace. name defaults to the target when empty.
-func (d *DB) CreateWorkspace(name, target, description string) (*Workspace, error) {
+func (d *DB) CreateWorkspace(name, target, description, rootPath string) (*Workspace, error) {
 	target, targetType := NormalizeWorkspaceTarget(target)
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -71,8 +74,8 @@ func (d *DB) CreateWorkspace(name, target, description string) (*Workspace, erro
 		description = ""
 	}
 	w, err := scanWorkspace(d.QueryRow(`
-INSERT INTO workspaces(name, target, target_type, description) VALUES ($1,$2,$3,$4)
-RETURNING `+workspaceCols, name, target, targetType, strings.TrimSpace(description)))
+INSERT INTO workspaces(name, target, target_type, description, root_path) VALUES ($1,$2,$3,$4,$5)
+RETURNING `+workspaceCols, name, target, targetType, strings.TrimSpace(description), strings.TrimSpace(rootPath)))
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +98,7 @@ ORDER BY updated_at DESC, id DESC`)
 	out := []*Workspace{}
 	for rows.Next() {
 		var w Workspace
-		if err := rows.Scan(&w.ID, &w.Name, &w.Target, &w.TargetType, &w.Description, &w.CreatedAt, &w.UpdatedAt,
+		if err := rows.Scan(&w.ID, &w.Name, &w.Target, &w.TargetType, &w.Description, &w.RootPath, &w.CreatedAt, &w.UpdatedAt,
 			&w.ConversationCount, &w.TaskCount); err != nil {
 			return nil, err
 		}
@@ -116,9 +119,9 @@ func (d *DB) GetWorkspace(id int64) (*Workspace, error) {
 	return &w, nil
 }
 
-// UpdateWorkspace changes name/target/description; a nil pointer leaves the field
-// alone. Re-normalizing the target also refreshes target_type.
-func (d *DB) UpdateWorkspace(id int64, name, target, description *string) (*Workspace, error) {
+// UpdateWorkspace changes name/target/description/root_path; a nil pointer leaves
+// the field alone. Re-normalizing the target also refreshes target_type.
+func (d *DB) UpdateWorkspace(id int64, name, target, description, rootPath *string) (*Workspace, error) {
 	var targetType *string
 	if target != nil {
 		normalized, tt := NormalizeWorkspaceTarget(*target)
@@ -130,9 +133,10 @@ UPDATE workspaces SET
 	name = CASE WHEN $2::text IS NULL THEN name ELSE NULLIF(trim($2), '') END,
 	target = CASE WHEN $3::text IS NULL THEN target ELSE $3 END,
 	target_type = CASE WHEN $4::text IS NULL THEN target_type ELSE $4 END,
-	description = COALESCE($5, description)
+	description = COALESCE($5, description),
+	root_path = CASE WHEN $6::text IS NULL THEN root_path ELSE trim($6) END
 WHERE id=$1
-RETURNING `+workspaceCols, id, name, target, targetType, description))
+RETURNING `+workspaceCols, id, name, target, targetType, description, rootPath))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

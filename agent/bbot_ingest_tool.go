@@ -69,7 +69,7 @@ func openBbotOutput(base, dir, p string) (f *os.File, err error) {
 }
 
 func openBbotOutputIn(base, dir, p string) (*os.File, error) {
-	w, err := openWorkRoot(base, dir)
+	w, err := openWorkRoot(base, dir, false)
 	if err != nil {
 		return nil, err
 	}

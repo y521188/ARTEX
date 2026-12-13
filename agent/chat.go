@@ -30,6 +30,7 @@ type ChatAgent struct {
 	prov           llm.Provider
 	model          string
 	workDir        string
+	jobDir         string // optional file root/CWD override (workspace folder)
 	tx             *transcript.Store
 	window         int
 	proxyAddr      string
@@ -43,6 +44,19 @@ type ChatAgent struct {
 
 func NewChatAgent(prov llm.Provider, model, workDir string, tx *transcript.Store, window int) *ChatAgent {
 	return &ChatAgent{prov: prov, model: model, workDir: workDir, tx: tx, window: window}
+}
+
+// WithJobDir returns a copy of the agent whose file tools and shell start in
+// dir instead of the data directory. The session/transcript state stays under
+// the original workDir, so multiple conversations can share one workspace
+// folder without sharing their run state.
+func (c *ChatAgent) WithJobDir(dir string) *ChatAgent {
+	if c == nil || strings.TrimSpace(dir) == "" {
+		return c
+	}
+	clone := *c
+	clone.jobDir = dir
+	return &clone
 }
 
 // SetNonStreaming wires a resolver deciding whether chat runs use the
@@ -99,9 +113,17 @@ func isOrchestrationChatAgent(agentKey string) bool {
 // untrusted-content tail after the editable body. Execution chat agents also get
 // the session working-directory notice and active noise profile guidance.
 func chatSystem(agentKey, dataDir, workDir string) string {
+	return chatSystemFor(agentKey, dataDir, workDir, false)
+}
+
+// chatSystemFor is chatSystem plus the folder-bound exception: an orchestration
+// chat bound to a real workspace folder ("auto" with a root_path) can also
+// inspect and write that folder, so it gets the same working-directory notice
+// as execution agents instead of being told to dispatch everything.
+func chatSystemFor(agentKey, dataDir, workDir string, folderBound bool) string {
 	body := renderSystem(agentKey, DefaultAssistantPrompt, chatVars{DataDir: dataDir, Now: nowStr()})
 	body += untrustedContentTail(body)
-	if isOrchestrationChatAgent(agentKey) {
+	if isOrchestrationChatAgent(agentKey) && !folderBound {
 		return body
 	}
 	return body + chatWorkDirSpec(workDir) + noiseProfileBlock()
@@ -109,25 +131,50 @@ func chatSystem(agentKey, dataDir, workDir string) string {
 
 // chatBaseTools returns the built-in base tool set for a chat agent before
 // AugmentTools runs. Orchestration agents (auto) get no SDK DefaultTools so they
-// dispatch via platform/task tools instead of executing commands themselves.
-func chatBaseTools(agentKey, workDir string) []actool.CoreTool {
-	if isOrchestrationChatAgent(agentKey) {
+// dispatch via platform/task tools instead of executing commands themselves —
+// unless they are bound to a workspace folder.
+func chatBaseTools(agentKey, base string, folderBound bool) []actool.CoreTool {
+	if isOrchestrationChatAgent(agentKey) && !folderBound {
 		return nil
 	}
-	return defaultTools(workDir) // file tools confined to sessionWorkDir (filetools.go)
+	// Plain chats keep their tools confined strictly below the data directory
+	// (the session run directory); a folder-bound chat runs at the folder root.
+	return defaultToolsAt(base, folderBound)
 }
 
 // assembleChatTools builds the final tool list for a chat agent run.
-func assembleChatTools(ctx context.Context, agentKey, workDir, proxyAddr, proxyCACert string) ([]actool.CoreTool, DeferredInfo, func()) {
-	base := chatBaseTools(agentKey, workDir)
-	tools, def, cleanup := AugmentTools(ctx, agentKey, base)
-	if !isOrchestrationChatAgent(agentKey) {
+func assembleChatTools(ctx context.Context, agentKey, base, proxyAddr, proxyCACert string, folderBound bool) ([]actool.CoreTool, DeferredInfo, func()) {
+	toolsBase := chatBaseTools(agentKey, base, folderBound)
+	tools, def, cleanup := AugmentTools(ctx, agentKey, toolsBase)
+	if folderBound {
+		// list_workspace/read_workspace_file describe the operator data
+		// workspace, not the folder this conversation is bound to. Keeping them
+		// makes the model report the data directory as "the workspace", so the
+		// folder-bound agent uses its own LS/Bash tools instead.
+		tools = dropToolsByName(tools, "list_workspace", "read_workspace_file")
+	}
+	if !isOrchestrationChatAgent(agentKey) || folderBound {
 		tools = withWebFetch(ctx, tools, proxyAddr, proxyCACert) // WebFetch: routed through the recording proxy for tracing; loads the proxy CA to verify MITM-resigned HTTPS certificates; every redirect hop is gated
 	}
 	if !isOrchestrationChatAgent(agentKey) && RunInfoFrom(ctx).TaskID == 0 {
 		tools = append(tools, documentReviewTool())
 	}
 	return tools, def, cleanup
+}
+
+func dropToolsByName(tools []actool.CoreTool, names ...string) []actool.CoreTool {
+	drop := make(map[string]bool, len(names))
+	for _, name := range names {
+		drop[name] = true
+	}
+	out := tools[:0]
+	for _, tool := range tools {
+		if drop[tool.Name()] {
+			continue
+		}
+		out = append(out, tool)
+	}
+	return out
 }
 
 // chatVars carries the runtime variables a custom agent's prompt may reference.
@@ -188,23 +235,35 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	if !sessionDirInside(c.workDir, sessionWorkDir) {
 		return "", fmt.Errorf("invalid session id %q", sessionID)
 	}
+	// Workspace conversations run their tools in the workspace folder while
+	// keeping session state under workDir.
+	jobDir := sessionWorkDir
+	toolBase := c.workDir
+	if c.jobDir != "" {
+		jobDir = c.jobDir
+		toolBase = c.jobDir
+	}
+	if err := os.MkdirAll(jobDir, 0o755); err != nil {
+		return "", fmt.Errorf("working directory %s: %w", jobDir, err)
+	}
 	// A run directory like the task ones, created the same way (makeRunDir).
 	makeRunDir(c.workDir, sessionWorkDir)
-	ctx = intercept.WithReviewWorkingDirectory(ctx, sessionWorkDir)
+	ctx = intercept.WithReviewWorkingDirectory(ctx, jobDir)
 
 	// Execution chat agents start with DefaultTools + WebFetch; orchestration
 	// agents (auto) receive only the orchestration/domain tools wired by
-	// AugmentTools / ToolResolve.
+	// AugmentTools / ToolResolve — unless they are bound to a workspace folder.
+	folderBound := c.jobDir != ""
 	ctx = WithRunInfo(ctx, RunInfo{SessionID: sessionID})
-	tools, def, cleanup := assembleChatTools(ctx, agentKey, c.workDir, c.proxyAddr, c.proxyCACert)
+	tools, def, cleanup := assembleChatTools(ctx, agentKey, toolBase, c.proxyAddr, c.proxyCACert, folderBound)
 	defer cleanup()
 
 	var bashEnv []string
-	if !isOrchestrationChatAgent(agentKey) {
+	if !isOrchestrationChatAgent(agentKey) || folderBound {
 		bashEnv = proxyEnv(c.proxyAddr, c.proxyCACert) // Bash subcommands go through the proxy + trust the CA by default
 	}
 
-	system, boundary := deferredSystem(chatSystem(agentKey, c.workDir, sessionWorkDir), def)
+	system, boundary := deferredSystem(chatSystemFor(agentKey, c.workDir, jobDir, folderBound), def)
 	opts := agentcore.Options{
 		Provider:        c.prov,
 		SystemPrompt:    system,
@@ -226,7 +285,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		DeepSeekSearchModel:   ws.DeepSeekModel,
 		WebSearchProxy:        ws.Proxy,
 		BashEnv:               bashEnv,
-		WorkingDir:            sessionWorkDir,
+		WorkingDir:            jobDir,
 		MaxTurns:              maxTurns,
 		MaxDuration:           maxDuration,
 		Compaction:            compactionConfig(c.window),

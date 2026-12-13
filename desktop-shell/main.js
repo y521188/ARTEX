@@ -1,9 +1,14 @@
-const { app, BrowserWindow, dialog } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain } = require("electron");
 const { spawn } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const http = require("http");
+
+// A shortcut that starts this process hidden makes Windows treat the new
+// window as covered. Chromium then never shows the page surface, so the
+// frame stays blank even though the page has loaded.
+app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
 
 const ROOT = path.dirname(process.execPath);
 const BASE = "http://127.0.0.1:8790";
@@ -42,7 +47,7 @@ function ensurePgsql() {
 async function startBackend() {
   if (await probe(BASE + "/api/ready")) return;
   ensurePgsql();
-  backend = spawn(path.join(ROOT, "artex.exe"), ["-embedded-pg", "-addr", "127.0.0.1:8790", "-proxy="], {
+  backend = spawn(path.join(ROOT, "artex.exe"), ["-embedded-pg", "-addr", "127.0.0.1:8790", "-proxy=", "-shared-browser"], {
     cwd: ROOT,
     windowsHide: true,
     env: {
@@ -64,11 +69,19 @@ function createWindow() {
     height: 900,
     minWidth: 1024,
     minHeight: 700,
+    show: false,
     autoHideMenuBar: true,
     backgroundColor: "#0b0b0c",
     title: "ARTEX",
     icon: path.join(ROOT, "ARTEX.ico"),
-    webPreferences: { contextIsolation: true, nodeIntegration: false },
+    webPreferences: { contextIsolation: true, nodeIntegration: false, preload: path.join(__dirname, "preload.js") },
+  });
+  win.once("ready-to-show", () => {
+    if (!win || win.isDestroyed()) return;
+    win.show();
+    const [w, h] = win.getSize();
+    win.setSize(w, h + 1);
+    win.setSize(w, h);
   });
   win.loadURL(BASE + "/login");
   win.on("closed", () => { win = null; });
@@ -123,6 +136,14 @@ function stopBackend() {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  ipcMain.handle("artex:pick-folder", async () => {
+    if (!win) return "";
+    const result = await dialog.showOpenDialog(win, {
+      title: "选择工作区文件夹",
+      properties: ["openDirectory", "createDirectory"],
+    });
+    return result.canceled ? "" : result.filePaths[0] || "";
+  });
   app.on("second-instance", () => { if (win) { win.show(); win.focus(); } });
   app.whenReady().then(async () => {
     try {
