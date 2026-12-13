@@ -7,6 +7,8 @@ import {
   Bot,
   ChevronDownIcon,
   ChevronRightIcon,
+  EyeIcon,
+  EyeOffIcon,
   FolderInputIcon,
   FolderPlus,
   Globe,
@@ -26,6 +28,12 @@ import { toast } from "sonner";
 
 import { ApprovalExecutionFocus, useApprovalFocus, useApprovalHistory } from "@/components/approval-execution-focus";
 import { MentionTextarea } from "@/components/mention-textarea";
+import {
+  ChatBrowserBar,
+  type SharedBrowserSession,
+  SharedBrowserView,
+  useSharedBrowser,
+} from "@/components/shared-browser-view";
 import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
 import { TodoPopover } from "@/components/todo-popover";
 import { Transcript } from "@/components/transcript";
@@ -42,7 +50,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Input } from "@/components/ui/input";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -56,14 +64,9 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
@@ -72,10 +75,10 @@ import { useSideQuestions } from "@/hooks/use-side-questions";
 import { intlLocale, t } from "@/i18n";
 import { mergeActivities } from "@/lib/activity-merge";
 import { api } from "@/lib/api";
-import { LLM_PROFILES_CHANGED, OPEN_FIRST_RUN_KEY } from "@/lib/llm-profile-save";
 import { resolveDraftAgentKey } from "@/lib/chat-agent-filter";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { formatBytes, formatTokens } from "@/lib/format";
+import { LLM_PROFILES_CHANGED, OPEN_FIRST_RUN_KEY } from "@/lib/llm-profile-save";
 import { getLocalStorageValue, removeLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { updateQuery } from "@/lib/navigation";
 import { isBtwCommand } from "@/lib/side-questions";
@@ -202,14 +205,27 @@ function Composer({
   const sendButton = (
     <>
       {running && allowBtw && isBtwCommand(value) && (
-        <Button size="icon" className="rounded-full" onClick={onSend} aria-label={t("Send side question")} title={t("Send side question")}>
+        <Button
+          size="icon"
+          className="rounded-full"
+          onClick={onSend}
+          aria-label={t("Send side question")}
+          title={t("Send side question")}
+        >
           <ArrowUpIcon />
         </Button>
       )}
       {running ? (
         // while a run is in flight the send button becomes a stop button —
         // aborts just this session (the trigger queue keeps going).
-        <Button size="icon" variant="destructive" className="rounded-full" onClick={onStop} disabled={stopDisabled} title={t("Stop this run")}>
+        <Button
+          size="icon"
+          variant="destructive"
+          className="rounded-full"
+          onClick={onStop}
+          disabled={stopDisabled}
+          title={t("Stop this run")}
+        >
           <Square className="size-3.5 fill-current" />
         </Button>
       ) : (
@@ -514,6 +530,94 @@ function DraftChat({
   );
 }
 
+function TurnRail({
+  turns,
+  activeSeq,
+  onJump,
+}: {
+  turns: { seq: number; summary: string }[];
+  activeSeq?: number;
+  onJump: (seq: number) => void;
+}) {
+  if (turns.length < 2) return null;
+  return (
+    <nav
+      aria-label={t("Jump to a message")}
+      className="pointer-events-none absolute inset-y-0 left-0 z-10 flex w-8 items-center"
+    >
+      <div className="pointer-events-auto flex max-h-[70%] w-full flex-col items-start gap-1 overflow-y-auto py-1 pl-1.5 [scrollbar-width:none]">
+        {turns.map((turn, index) => {
+          const active = turn.seq === activeSeq;
+          return (
+            <button
+              key={turn.seq}
+              type="button"
+              title={turn.summary}
+              aria-current={active ? "location" : undefined}
+              aria-label={t("Jump to message {n}", { n: index + 1 })}
+              onClick={() => onJump(turn.seq)}
+              className="flex h-2.5 w-6 shrink-0 items-center"
+            >
+              <span
+                className={cn("block h-0.5 rounded-full", active ? "w-4 bg-foreground" : "w-2.5 bg-muted-foreground/45")}
+              />
+            </button>
+          );
+        })}
+      </div>
+    </nav>
+  );
+}
+
+function BrowserDock({
+  open,
+  narrow,
+  session,
+  children,
+}: {
+  open: boolean;
+  narrow: boolean;
+  session: SharedBrowserSession;
+  children: React.ReactNode;
+}) {
+  if (!open) return <div className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>;
+  const view = <SharedBrowserView session={session} variant="dock" className="min-h-0 flex-1" />;
+  if (narrow) {
+    return (
+      <ResizablePanelGroup orientation="vertical" className="min-h-0 min-w-0 flex-1">
+        <ResizablePanel
+          id="chat-reading-stack"
+          defaultSize="58%"
+          minSize="40%"
+          className="flex min-h-0 min-w-0 flex-col"
+        >
+          {children}
+        </ResizablePanel>
+        <ResizableHandle withHandle />
+        <ResizablePanel
+          id="chat-browser-stack"
+          defaultSize="42%"
+          minSize="28%"
+          className="flex min-h-0 min-w-0 flex-col"
+        >
+          {view}
+        </ResizablePanel>
+      </ResizablePanelGroup>
+    );
+  }
+  return (
+    <ResizablePanelGroup orientation="horizontal" className="min-h-0 min-w-0 flex-1">
+      <ResizablePanel id="chat-reading" defaultSize="55%" minSize="360px" className="flex min-h-0 min-w-0 flex-col">
+        {children}
+      </ResizablePanel>
+      <ResizableHandle withHandle />
+      <ResizablePanel id="chat-browser" defaultSize="45%" minSize="280px" className="flex min-h-0 min-w-0 flex-col">
+        {view}
+      </ResizablePanel>
+    </ResizablePanelGroup>
+  );
+}
+
 // ChatView is the right pane for one conversation — mirrors the task detail's
 // main-agent console: header with agent + live badge + token/duration meta, a
 // scroll-stick transcript (chat mode), and the composer.
@@ -808,97 +912,186 @@ function ChatView({
     }
   }
 
+  const browser = useSharedBrowser();
+  const dockRef = React.useRef<HTMLDivElement>(null);
+  const [dockNarrow, setDockNarrow] = React.useState(false);
+  const [openByConv, setOpenByConv] = React.useState<Record<number, boolean>>({});
+  React.useEffect(() => {
+    const el = dockRef.current;
+    if (!el) return;
+    const apply = () => setDockNarrow(el.clientWidth < 680);
+    apply();
+    const observer = new ResizeObserver(apply);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const ours = browser.status.profile_scope === `session-conv-${conv.id}`;
+  const captchaHere = Boolean(browser.status.captcha) && ours;
+  const drivingHere = ours && !!browser.status.agent;
+  const seenConv = React.useRef(conv.id);
+  React.useEffect(() => {
+    if (seenConv.current === conv.id) return;
+    seenConv.current = conv.id;
+    setOpenByConv((prev) => ({ ...prev, [conv.id]: false }));
+  }, [conv.id]);
+  React.useEffect(() => {
+    if (!captchaHere && !drivingHere) return;
+    setOpenByConv((prev) => (prev[conv.id] ? prev : { ...prev, [conv.id]: true }));
+  }, [captchaHere, drivingHere, conv.id]);
+  const browserReady = browser.known && browser.status.enabled;
+  const browserOpen = browserReady && !!openByConv[conv.id];
+  const showBrowserPane = () => setOpenByConv((prev) => ({ ...prev, [conv.id]: true }));
+  const messageScrollRef = React.useRef<HTMLDivElement>(null);
+  const turns = React.useMemo(
+    () => messages.filter((m) => m.kind === "user").map((m) => ({ seq: m.seq, summary: m.summary || "" })),
+    [messages],
+  );
+  const [activeTurn, setActiveTurn] = React.useState<number | undefined>();
+  React.useEffect(() => {
+    const viewport = messageScrollRef.current?.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
+    if (!viewport) return;
+    const update = () => {
+      const top = viewport.getBoundingClientRect().top + 8;
+      const nodes = viewport.querySelectorAll<HTMLElement>("[data-turn]");
+      let current = nodes[0]?.dataset.turn;
+      for (const node of nodes) {
+        if (node.getBoundingClientRect().top <= top) current = node.dataset.turn;
+      }
+      if (current) setActiveTurn(Number(current));
+    };
+    update();
+    viewport.addEventListener("scroll", update, { passive: true });
+    return () => viewport.removeEventListener("scroll", update);
+  }, [turns.length, conv.id]);
+  const jumpToTurn = (seq: number) => {
+    const viewport = messageScrollRef.current?.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
+    const node = viewport?.querySelector<HTMLElement>(`[data-turn="${seq}"]`);
+    if (!viewport || !node) return;
+    const delta = node.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+    viewport.scrollTo({ top: viewport.scrollTop + delta - 8, behavior: "smooth" });
+    setActiveTurn(seq);
+  };
+
   return (
     <SideQuestionWorkspace side={side} label={agent?.name ?? conv.agent_key} composerLayout="inline">
-      {/* header: which agent + live + token meta */}
-      <div className="flex min-w-0 flex-wrap items-center gap-2 border-b px-4 py-2.5">
-        <Bot className="text-muted-foreground size-4 shrink-0" />
-        <span className="min-w-0 max-w-48 truncate text-sm font-medium">{agent?.name ?? conv.agent_key}</span>
-        <span className="text-muted-foreground hidden shrink-0 font-mono text-xs sm:inline">{conv.agent_key}</span>
-        {agent && !agent.builtin && (
-          <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-[10px]">
-            {t("Custom")}
-          </Badge>
-        )}
-        {agent?.description && (
-          <span className="text-muted-foreground min-w-0 truncate text-xs">{agent.description}</span>
-        )}
-        {running && <LiveBadge />}
-        <SideQuestionButton side={side} />
-        <div className="text-muted-foreground ml-auto flex min-w-0 max-w-full items-center justify-end gap-x-3 gap-y-1 text-xs max-sm:w-full max-sm:flex-wrap">
-          {tokenTotal.turns > 0 && (
-            <span title={t("Agent loop turns (model calls)")} className="tabular-nums">
-              {t("{count} turns", { count: tokenTotal.turns })}
-            </span>
-          )}
-          {tokenTotal.any && (
-            <span title={t("input / cache(read) / output tokens")} className="min-w-0 truncate tabular-nums">
-              {t("input {input} · cache {cache} · output {output}", {
-                input: formatTokens(tokenTotal.i),
-                cache: formatTokens(tokenTotal.cr),
-                output: formatTokens(tokenTotal.o),
-              })}
-            </span>
-          )}
-        </div>
-      </div>
-
-      <ApprovalExecutionFocus focus={approvalFocus} history={focusHistory} />
-
-      {/* messages */}
-      <ScrollArea type="auto" className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!">
-        <div className="min-w-0 max-w-full px-4 py-3" ref={contentRef}>
-          {messages.length === 0 && !running ? (
-            <div className="text-muted-foreground py-10 text-center text-sm">
-              {t('Start a conversation with "{name}"', { name: agent?.name ?? conv.agent_key })}
-            </div>
-          ) : (
-            <>
-              {hasMore && (
-                <div className="text-muted-foreground/70 pb-2 text-center text-[11px]">
-                  {t("Scroll up to load earlier messages…")}
-                </div>
+      <div ref={dockRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <BrowserDock open={browserOpen} narrow={dockNarrow} session={browser}>
+          <div className="flex h-full min-h-0 min-w-0 flex-col">
+            {/* header: which agent + live + token meta */}
+            <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2.5">
+              <Bot className="text-muted-foreground size-4 shrink-0" />
+              <span className="min-w-0 max-w-48 truncate text-sm font-medium">{agent?.name ?? conv.agent_key}</span>
+              <span className="text-muted-foreground hidden shrink-0 font-mono text-xs sm:inline">
+                {conv.agent_key}
+              </span>
+              {agent && !agent.builtin && (
+                <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-[10px]">
+                  {t("Custom")}
+                </Badge>
               )}
-              <Transcript
-                activity={messages}
-                live={running}
-                chat
-                fetchDetail={fetchDetail}
-                focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined}
-              />
-            </>
-          )}
-        </div>
-      </ScrollArea>
+              {agent?.description && (
+                <span className="text-muted-foreground min-w-0 truncate text-xs">{agent.description}</span>
+              )}
+              {running && <LiveBadge />}
+              <SideQuestionButton side={side} />
+              {browser.known && browser.status.enabled && (
+                <ChatBrowserBar
+                  session={browser}
+                  conversationId={conv.id}
+                  paneOpen={browserOpen}
+                  onOpenPane={showBrowserPane}
+                  onTogglePane={() => setOpenByConv((prev) => ({ ...prev, [conv.id]: !prev[conv.id] }))}
+                  compact
+                />
+              )}
+              <div className="text-muted-foreground ml-auto flex min-w-0 max-w-full items-center justify-end gap-x-3 gap-y-1 text-xs max-sm:w-full max-sm:flex-wrap">
+                {tokenTotal.turns > 0 && (
+                  <span title={t("Agent loop turns (model calls)")} className="tabular-nums">
+                    {t("{count} turns", { count: tokenTotal.turns })}
+                  </span>
+                )}
+                {tokenTotal.any && (
+                  <span title={t("input / cache(read) / output tokens")} className="min-w-0 truncate tabular-nums">
+                    {t("input {input} · cache {cache} · output {output}", {
+                      input: formatTokens(tokenTotal.i),
+                      cache: formatTokens(tokenTotal.cr),
+                      output: formatTokens(tokenTotal.o),
+                    })}
+                  </span>
+                )}
+              </div>
+            </div>
 
-      <Composer
-        value={input}
-        onChange={setInput}
-        onSend={send}
-        disabled={running || sending}
-        allowBtw
-        placeholder={
-          running
-            ? t("Agent is replying; type /btw to ask a side question…")
-            : t("Type a message, @ to reference records, Enter to send")
-        }
-        running={running}
-        onStop={stop}
-        stopDisabled={stopping}
-        attachments={attachments}
-        onPickFiles={pickFiles}
-        onRemoveAttachment={(path) => setAttachments((p) => p.filter((x) => x.path !== path))}
-        uploading={uploading}
-        leftSlot={
-          <LLMProfileRow
-            profiles={profiles}
-            selected={currentProfileId}
-            onChange={changeProfile}
-            disabled={running || sending}
-            rightSlot={<TodoPopover seq={latestTodoSeq} fetchDetail={fetchDetail} />}
-          />
-        }
-      />
+            <ApprovalExecutionFocus focus={approvalFocus} history={focusHistory} />
+
+            {/* messages */}
+            <div ref={messageScrollRef} className="relative min-h-0 min-w-0 flex-1">
+              <TurnRail turns={turns} activeSeq={activeTurn} onJump={jumpToTurn} />
+              <ScrollArea type="auto" className="h-full min-h-0 min-w-0 [&_[data-slot=scroll-area-viewport]>div]:block!">
+              <div className={cn("min-w-0 max-w-full py-3 pr-4", turns.length >= 2 ? "pl-8" : "px-4")} ref={contentRef}>
+                {messages.length === 0 && !running ? (
+                  <div className="text-muted-foreground py-10 text-center text-sm">
+                    {t('Start a conversation with "{name}"', { name: agent?.name ?? conv.agent_key })}
+                  </div>
+                ) : (
+                  <>
+                    {hasMore && (
+                      <div className="text-muted-foreground/70 pb-2 text-center text-[11px]">
+                        {t("Scroll up to load earlier messages…")}
+                      </div>
+                    )}
+                    <Transcript
+                      activity={messages}
+                      live={running}
+                      chat
+                      fetchDetail={fetchDetail}
+                      focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined}
+                      onFocusBrowser={showBrowserPane}
+                    />
+                  </>
+                )}
+              </div>
+              </ScrollArea>
+            </div>
+
+            <div className="shrink-0">
+            <Composer
+              value={input}
+              onChange={setInput}
+              onSend={send}
+              disabled={running || sending}
+              allowBtw
+              placeholder={
+                running
+                  ? t("Agent is replying; type /btw to ask a side question…")
+                  : t("Type a message, @ to reference records, Enter to send")
+              }
+              running={running}
+              onStop={stop}
+              stopDisabled={stopping}
+              attachments={attachments}
+              onPickFiles={pickFiles}
+              onRemoveAttachment={(path) => setAttachments((p) => p.filter((x) => x.path !== path))}
+              uploading={uploading}
+              leftSlot={
+                <LLMProfileRow
+                  profiles={profiles}
+                  selected={currentProfileId}
+                  onChange={changeProfile}
+                  disabled={running || sending}
+                  rightSlot={<TodoPopover seq={latestTodoSeq} fetchDetail={fetchDetail} />}
+                />
+              }
+            />
+            {browser.known && !browser.status.enabled && (
+              <p className="px-3 pb-2 text-xs text-muted-foreground">
+                {t("The shared browser is off, so this chat uses a browser you cannot see.")}
+              </p>
+            )}
+            </div>
+          </div>
+        </BrowserDock>
+      </div>
     </SideQuestionWorkspace>
   );
 }
@@ -1149,7 +1342,7 @@ function WorkspaceGroupHeader({
         )}
         <span className="shrink-0 tabular-nums opacity-60">{group.conversations.length}</span>
       </button>
-      {(onRename || onDelete) && (
+      {(onRename ?? onDelete) && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
@@ -1190,11 +1383,11 @@ export default function ChatPage() {
   const [workspaces, setWorkspaces] = React.useState<Workspace[]>([]);
   // Sidebar filter: null = every workspace, "none" = 未归类 only, "w:<id>" = one.
   const [workspaceID] = useQueryState("w", "");
-  const workspaceFilter = /^\d+$/.test(workspaceID) ? workspaceID : null;
-  const [newWorkspaceOpen, setNewWorkspaceOpen] = React.useState(false);
-  const [newWorkspaceName, setNewWorkspaceName] = React.useState("");
-  const [newWorkspaceTarget, setNewWorkspaceTarget] = React.useState("");
+  const workspaceFilter = /^\d+$/.test(workspaceID) || workspaceID === "none" ? workspaceID : null;
   const [creatingWorkspace, setCreatingWorkspace] = React.useState(false);
+  // Recorder-only "Tool trigger · …" threads are hidden by default; this toggle
+  // brings the collapsed Auto records bucket back when it is actually needed.
+  const [showAutoRecords, setShowAutoRecords] = React.useState(false);
   const [conversationID] = useQueryState("c", "");
   const selectedId = /^[1-9]\d*$/.test(conversationID) ? Number(conversationID) : null;
   const setSelectedId = React.useCallback((next: React.SetStateAction<number | null>) => {
@@ -1256,25 +1449,46 @@ export default function ChatPage() {
   React.useEffect(() => {
     void reloadWorkspaces();
   }, [reloadWorkspaces]);
-  const createWorkspace = React.useCallback(async () => {
-    const target = newWorkspaceTarget.trim();
-    const name = newWorkspaceName.trim() || target;
-    if (!name || creatingWorkspace) return;
+  const openWorkspaceFolder = React.useCallback(async () => {
+    if (creatingWorkspace) return;
+    let dir = "";
+    try {
+      const picker = (window as Window & { artex?: { pickFolder?: () => Promise<string> } }).artex;
+      dir = picker?.pickFolder
+        ? await picker.pickFolder()
+        : window.prompt(t("Folder path (for example C:\\work\\target)")) || "";
+    } catch (e) {
+      toast.error(t("Open folder failed: {error}", { error: (e as Error).message }));
+      return;
+    }
+    dir = dir.trim();
+    if (!dir) return;
+    const normalized = dir.replace(/[\\/]+$/, "").toLowerCase();
+    const existing = workspaces.find(
+      (workspace) => workspace.root_path && workspace.root_path.replace(/[\\/]+$/, "").toLowerCase() === normalized,
+    );
+    if (existing) {
+      updateQuery({ w: String(existing.id) });
+      toast.success(t('Opened folder "{name}"', { name: existing.name }));
+      return;
+    }
     setCreatingWorkspace(true);
     try {
-      const ws = await api.createWorkspace(name, target);
+      const name =
+        dir
+          .split(/[\\/]+/)
+          .filter(Boolean)
+          .pop() || dir;
+      const ws = await api.createWorkspace(name, "", "", dir);
       setWorkspaces((current) => [ws, ...current]);
-      setNewWorkspaceOpen(false);
-      setNewWorkspaceName("");
-      setNewWorkspaceTarget("");
       updateQuery({ w: String(ws.id) });
-      toast.success(t('Created workspace "{name}"', { name: ws.name }));
+      toast.success(t('Opened folder "{name}"', { name: ws.name }));
     } catch (e) {
-      toast.error(t("Create workspace failed: {error}", { error: (e as Error).message }));
+      toast.error(t("Open folder failed: {error}", { error: (e as Error).message }));
     } finally {
       setCreatingWorkspace(false);
     }
-  }, [newWorkspaceName, newWorkspaceTarget, creatingWorkspace]);
+  }, [creatingWorkspace, workspaces]);
 
   // Workspace editing (rename / retarget) and deletion share the same dialog.
   const [editingWorkspace, setEditingWorkspace] = React.useState<Workspace | null>(null);
@@ -1423,13 +1637,17 @@ export default function ChatPage() {
 
   const selected = React.useMemo(() => convs.find((c) => c.id === selectedId) ?? null, [convs, selectedId]);
   const agentByKey = React.useMemo(() => new Map(agents.map((agent) => [agent.key, agent])), [agents]);
-  const workspaceByID = React.useMemo(() => new Map(workspaces.map((workspace) => [workspace.id, workspace])), [workspaces]);
+  const workspaceByID = React.useMemo(
+    () => new Map(workspaces.map((workspace) => [workspace.id, workspace])),
+    [workspaces],
+  );
   const filteredConversations = React.useMemo(
     () =>
       workspaceFilter === null
         ? convs
         : convs.filter(
-            (conversation) => (conversation.workspace_id ? String(conversation.workspace_id) : "none") === workspaceFilter,
+            (conversation) =>
+              (conversation.workspace_id ? String(conversation.workspace_id) : "none") === workspaceFilter,
           ),
     [convs, workspaceFilter],
   );
@@ -1444,10 +1662,15 @@ export default function ChatPage() {
     [visibleConversations],
   );
   // Report-writer "Tool trigger · …" threads are recorder output; they collapse
-  // into one auto-records bucket instead of cluttering a workspace.
+  // into one auto-records bucket instead of cluttering a workspace. Hidden by
+  // default so the rail only shows conversations the user actually started.
   const triggeredConversations = React.useMemo(
-    () => visibleConversations.filter(isTriggeredConversation),
-    [visibleConversations],
+    () => (showAutoRecords ? visibleConversations.filter(isTriggeredConversation) : []),
+    [visibleConversations, showAutoRecords],
+  );
+  const listTotal = React.useMemo(
+    () => convs.filter((c) => !isTriggeredConversation(c) || showAutoRecords).length,
+    [convs, showAutoRecords],
   );
   const workspaceGroups = React.useMemo(
     () =>
@@ -1463,16 +1686,17 @@ export default function ChatPage() {
   const chatAgents = React.useMemo(() => agents.filter((a) => !a.builtin || a.role === "assistant"), [agents]);
   const conversationCountLabel =
     workspaceFilter === null
-      ? t("{count} total", { count: convs.length })
+      ? t("{count} total", { count: listTotal })
       : `${filteredConversations.length} / ${convs.length}`;
 
   function changeWorkspaceFilter(key: string | null) {
-    updateQuery({ w: key ?? "", approval: null });
+    const next = key?.startsWith("w:") ? key.slice(2) : key;
+    updateQuery({ w: next ?? "", approval: null });
     if (selectedId !== null) {
       const conversation = convs.find((c) => c.id === selectedId);
       if (conversation) {
         const keyOf = conversation.workspace_id ? String(conversation.workspace_id) : "none";
-        if (key !== null && keyOf !== key) selectConversation(null);
+        if (next !== null && keyOf !== next) selectConversation(null);
       }
     }
     setVisibleConversationCount(CONVERSATION_LIST_PAGE);
@@ -1611,12 +1835,12 @@ export default function ChatPage() {
   return (
     <div
       data-content-padding="false"
-      className="flex h-[calc(100svh-3rem)] min-w-0 flex-col overflow-hidden p-3 sm:p-4 md:h-[calc(100svh-4rem)] md:p-6"
+      className="flex h-[calc(100svh-3rem)] max-h-[calc(100svh-3rem)] min-h-0 min-w-0 flex-col overflow-hidden"
     >
-      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(10rem,15rem)_minmax(0,1fr)] gap-3 md:grid-cols-[18rem_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] md:gap-4">
+      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(10rem,15rem)_minmax(0,1fr)] md:grid-cols-[18rem_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)]">
         {/* left: conversation list */}
-        <div className="bg-card flex flex-col overflow-hidden rounded-lg border">
-          <div className="flex flex-col gap-2 border-b p-2">
+        <div className="bg-card flex min-h-0 flex-col overflow-hidden border-b md:border-r md:border-b-0">
+          <div className="flex shrink-0 flex-col gap-2 border-b p-2">
             <Button size="sm" className="w-full" onClick={() => selectConversation(null)}>
               <PlusIcon /> {t("New conversation")}
             </Button>
@@ -1626,11 +1850,7 @@ export default function ChatPage() {
                 onValueChange={(value) => changeWorkspaceFilter(value === "all" ? null : value)}
                 disabled={bulkDeleting}
               >
-                <SelectTrigger
-                  size="sm"
-                  className="w-full min-w-0"
-                  aria-label={t("Filter conversations by workspace")}
-                >
+                <SelectTrigger size="sm" className="w-full min-w-0" aria-label={t("Filter conversations by workspace")}>
                   <Globe />
                   <SelectValue placeholder={t("All workspaces")} />
                 </SelectTrigger>
@@ -1651,49 +1871,29 @@ export default function ChatPage() {
                 size="sm"
                 variant="ghost"
                 className="shrink-0 px-2"
-                onClick={() => setNewWorkspaceOpen((open) => !open)}
-                title={t("New workspace")}
-                aria-label={t("New workspace")}
-                aria-expanded={newWorkspaceOpen}
+                onClick={() => void openWorkspaceFolder()}
+                title={t("Open folder")}
+                aria-label={t("Open folder")}
+                disabled={creatingWorkspace}
               >
-                <FolderPlus />
+                {creatingWorkspace ? <Spinner /> : <FolderPlus />}
               </Button>
             </div>
-            {newWorkspaceOpen && (
-              <form
-                className="flex flex-col gap-1.5 rounded-md border p-2"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void createWorkspace();
-                }}
-              >
-                <Input
-                  value={newWorkspaceName}
-                  onChange={(e) => setNewWorkspaceName(e.target.value)}
-                  placeholder={t("Workspace name")}
-                  aria-label={t("Workspace name")}
-                  autoFocus
-                />
-                <Input
-                  value={newWorkspaceTarget}
-                  onChange={(e) => setNewWorkspaceTarget(e.target.value)}
-                  placeholder={t("Target domain or IP (optional)")}
-                  aria-label={t("Target domain or IP")}
-                />
-                <div className="flex justify-end gap-1">
-                  <Button type="button" size="sm" variant="ghost" onClick={() => setNewWorkspaceOpen(false)}>
-                    {t("Cancel")}
-                  </Button>
-                  <Button
-                    type="submit"
-                    size="sm"
-                    disabled={creatingWorkspace || (!newWorkspaceName.trim() && !newWorkspaceTarget.trim())}
-                  >
-                    {creatingWorkspace && <Spinner />}
-                    {t("Create")}
-                  </Button>
-                </div>
-              </form>
+            {convs.some(isTriggeredConversation) && (
+              <div className="flex items-center gap-1 px-1">
+                <span className="text-muted-foreground min-w-0 flex-1 text-[11px]">{t("Auto records")}</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 px-1.5 text-muted-foreground"
+                  onClick={() => setShowAutoRecords((value) => !value)}
+                  title={showAutoRecords ? t("Hide auto records") : t("Show auto records")}
+                  aria-label={showAutoRecords ? t("Hide auto records") : t("Show auto records")}
+                >
+                  {showAutoRecords ? <EyeOffIcon className="size-3.5" /> : <EyeIcon className="size-3.5" />}
+                </Button>
+              </div>
             )}
             {convs.length > 0 &&
               (selectionMode ? (
@@ -1873,7 +2073,7 @@ export default function ChatPage() {
         </div>
 
         {/* right: chat view */}
-        <div className="bg-card flex min-w-0 flex-col overflow-hidden rounded-lg border">
+        <div className="bg-card flex min-h-0 min-w-0 flex-col overflow-hidden">
           {selected ? (
             <ChatView
               key={selected.id}
@@ -1895,10 +2095,7 @@ export default function ChatPage() {
               defaultAgentKey={null}
               workspaceId={workspaceFilter && workspaceFilter !== "none" ? Number(workspaceFilter) : null}
               onStarted={(c, pending) => {
-                if (
-                  workspaceFilter !== null &&
-                  (c.workspace_id ? String(c.workspace_id) : "none") !== workspaceFilter
-                )
+                if (workspaceFilter !== null && (c.workspace_id ? String(c.workspace_id) : "none") !== workspaceFilter)
                   changeWorkspaceFilter(null);
                 // Insert the new conversation immediately so `selected` resolves to
                 // it on this render (switching to ChatView right away, before the

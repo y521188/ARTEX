@@ -374,6 +374,7 @@ function TaskDetailInner() {
 
   const completed = task.status === "done";
   const terminal = ["done", "failed", "timeout"].includes(task.status);
+  const waitingOnHuman = task.status === "blocked_on_human";
   const archiveLifecycleEligible = terminal || paused || task.status === "paused";
   const canArchive = archiveLifecycleEligible && !task.archive_blocked_by_task_id;
   let archiveDisabledReason = task.queued
@@ -433,7 +434,11 @@ function TaskDetailInner() {
           </code>
           <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
           <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
-          <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
+          <StatusBadge
+            domain={terminal || waitingOnHuman ? "task" : "engine"}
+            value={terminal || waitingOnHuman ? task.status : engineMode}
+            dot
+          />
           {planning && (
             <>
               <Tooltip>
@@ -494,6 +499,9 @@ function TaskDetailInner() {
           </Button>
         </div>
         <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
+        {task.target_kind === "local_app" && (
+          <p className="text-xs text-muted-foreground">{t("Local desktop app")}</p>
+        )}
         {/* Tabs */}
         <div className="no-scrollbar min-w-0 overflow-x-auto">
           <TabsList variant="default" className="min-w-max">
@@ -511,10 +519,31 @@ function TaskDetailInner() {
         </div>
       </header>
 
+      {waitingOnHuman && (
+        <div className="px-4 pt-4 lg:px-6">
+          <Alert>
+            <AlertTitle>{t("This task is waiting on you")}</AlertTitle>
+            <AlertDescription>
+              <p>{task.human_block?.ask || t("Waiting on you")}</p>
+              {task.human_block?.expect && (
+                <p>
+                  {t("Send back")}: {task.human_block.expect}
+                </p>
+              )}
+              <p>
+                {t(
+                  "Reply in the task chat with that material. The task continues and cites what you send.",
+                )}
+              </p>
+            </AlertDescription>
+          </Alert>
+        </div>
+      )}
+
       {/* Tab content */}
       <div className="flex-1 p-4 lg:p-6">
         <TabsContent value="sessions" className="mt-0">
-          <SessionsTab taskId={id} taskPaused={task?.status === "paused"} />
+          <SessionsTab taskId={id} taskPaused={task?.status === "paused" || task?.status === "blocked_on_human"} />
         </TabsContent>
         <TabsContent value="overview" className="mt-0">
           <OverviewTab taskId={id} />

@@ -89,28 +89,36 @@ function hasSubItems(item: NavMainItem): item is NavMainParentItem {
 export function NavMain({ items }: NavMainProps) {
   const rawPath = usePathname();
   // Route segments contain Chinese, so the pathname may be percent-encoded; decode it before comparing against nav urls so highlighting hits.
+  // Next's client-side navigation can leave a trailing slash (trailingSlash export),
+  // so strip it before comparing: otherwise the highlight vanishes after the first click.
+  const stripTrailingSlash = (value: string) => (value.length > 1 ? value.replace(/\/+$/, "") : value);
   const path = (() => {
     try {
-      return decodeURIComponent(rawPath);
+      return stripTrailingSlash(decodeURIComponent(rawPath));
     } catch {
-      return rawPath;
+      return stripTrailingSlash(rawPath);
     }
   })();
 
+  const matches = (url: string) => {
+    const target = stripTrailingSlash(url);
+    return path === target || path.startsWith(target + "/");
+  };
+
   const isItemActive = (item: NavMainItem) => {
     if (hasSubItems(item)) {
-      return item.subItems.some((sub) => path.startsWith(sub.url));
+      return item.subItems.some((sub) => matches(sub.url));
     }
 
-    return path === item.url;
+    return path === stripTrailingSlash(item.url);
   };
 
   const isSubItemActive = (url: string) => {
-    return path === url;
+    return path === stripTrailingSlash(url);
   };
 
   const isSubmenuOpen = (item: NavMainParentItem) => {
-    return item.subItems.some((sub) => path.startsWith(sub.url));
+    return item.subItems.some((sub) => matches(sub.url));
   };
 
   return (

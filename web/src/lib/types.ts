@@ -1,7 +1,8 @@
 // ARTEX domain model — types used across the UI.
 // Derived from the functional spec (section 7: key data shapes).
 
-export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | "failed" | "timeout";
+export type TaskStatus = "created" | "queued" | "running" | "paused" | "blocked_on_human" | "done" | "failed" | "timeout";
+export type TargetKind = "web" | "local_app";
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 
 export interface Task {
@@ -40,6 +41,8 @@ export interface Task {
   archive_blocked_by_task_id?: string; // live direct dependent that must be archived first
   company_ids?: number[]; // associated company scopes; current company assets join the task at creation
   coverage_enabled?: boolean; // asset coverage feature switch (fixed at creation, on by default); false = do not compute/show coverage
+  target_kind?: TargetKind; // web (default) or local_app
+  human_block?: { ask: string; expect: string; surface?: string }; // set while status is blocked_on_human
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
 }
 
@@ -786,6 +789,9 @@ export interface Workspace {
   target: string;
   target_type: "domain" | "ip" | "url" | "none";
   description: string;
+  // Optional local folder this workspace is anchored to. Chat agents run with
+  // it as their file root, so experiment materials land there.
+  root_path: string;
   conversation_count: number;
   task_count: number;
   created_at: string;

@@ -227,6 +227,7 @@ const STATUS_OPTIONS: { value: TaskStatus; label: string }[] = [
   { value: "queued", label: t("Queued") },
   { value: "running", label: t("Running") },
   { value: "paused", label: t("Paused") },
+  { value: "blocked_on_human", label: t("Waiting on you") },
   { value: "done", label: t("Completed") },
   { value: "failed", label: t("Failed") },
   { value: "timeout", label: t("Timed out") },
@@ -240,10 +241,10 @@ const UNCATEGORIZED_VALUE = "uncategorized";
 // (done/failed/timeout are terminal); only paused can be resumed. The inline buttons and the bulk controls share this check,
 // so the two sides can never disagree about one being clickable and the other not.
 const PAUSABLE_STATUSES = new Set<TaskStatus>(["created", "queued", "running"]);
-const ARCHIVABLE_STATUSES = new Set<TaskStatus>(["paused", "done", "failed", "timeout"]);
+const ARCHIVABLE_STATUSES = new Set<TaskStatus>(["paused", "blocked_on_human", "done", "failed", "timeout"]);
 
 function taskControlAction(status: TaskStatus): "pause" | "resume" | null {
-  if (status === "paused") return "resume";
+  if (status === "paused" || status === "blocked_on_human") return "resume";
   if (PAUSABLE_STATUSES.has(status)) return "pause";
   return null;
 }
@@ -3238,6 +3239,7 @@ function CreateTaskSheet({
   const [heartbeatMin, setHeartbeatMin] = React.useState("10"); // planner heartbeat (minutes); default 10, minimum 10 (matching the backend)
   const [seedFirstIntent, setSeedFirstIntent] = React.useState(false); // dispatch a seed intent at creation so the worker starts without waiting for the first planner round; off by default, standard plan-then-execute
   const [coverageEnabled, setCoverageEnabled] = React.useState(true); // asset coverage feature; on by default. Off = no coverage computed/displayed, no scope accumulation, scope-related tools hidden (company links unaffected)
+  const [targetKind, setTargetKind] = React.useState<"web" | "local_app">("web");
   const [interceptRules, setInterceptRules] = React.useState<AssetInterceptRuleInput[]>([]); // task-level asset intercept rules (this task only, never entering the global table)
   const [credentials, setCredentials] = React.useState<TaskCredentialInput[]>([]); // test accounts declared at creation (#3); an empty password = the agent registers that account and records it
   // Method 1, file upload: files are staged under drafts/<draftId>/uploads/ before the task is created, and their absolute paths are appended to the description.
@@ -3307,6 +3309,7 @@ function CreateTaskSheet({
         seedFirstIntent,
         planHeartbeatSeconds: heartbeatSec,
         coverageEnabled,
+        targetKind,
         interceptRules: interceptRules
           .map((r) => ({ ...r, pattern: r.pattern.trim() }))
           .filter((r) => r.pattern !== ""),
@@ -3333,6 +3336,7 @@ function CreateTaskSheet({
       setHeartbeatMin("10");
       setSeedFirstIntent(false);
       setCoverageEnabled(true);
+      setTargetKind("web");
       setInterceptRules([]);
       setCredentials([]);
       setUploadCount(0);
@@ -3450,6 +3454,25 @@ function CreateTaskSheet({
                       )}
                 </span>
               </div>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="target-kind">{t("Target type")}</Label>
+              <Select value={targetKind} onValueChange={(value) => setTargetKind(value as "web" | "local_app")}>
+                <SelectTrigger id="target-kind" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="web">{t("Web application")}</SelectItem>
+                  <SelectItem value="local_app">{t("Local desktop app")}</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-muted-foreground text-xs">
+                {targetKind === "local_app"
+                  ? t(
+                      "Read-only review of an Electron app on this machine. The agent does not call the vendor, does not change login state, and stops when a person has to click or sign in.",
+                    )
+                  : t("A web target. The task plans and tests that site.")}
+              </p>
             </div>
             <div className="grid gap-2">
               <Label htmlFor="goal">{t("Goal")}</Label>

@@ -334,6 +334,7 @@ export const api = {
     seedFirstIntent?: boolean;
     planHeartbeatSeconds?: number;
     coverageEnabled?: boolean;
+    targetKind?: "web" | "local_app";
     interceptRules?: AssetInterceptRuleInput[];
     credentials?: TaskCredentialInput[];
   }) =>
@@ -350,6 +351,7 @@ export const api = {
       seed_first_intent: input.seedFirstIntent ?? false,
       plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0, // 0 = the backend normalizes to the default 600 (10min)
       coverage_enabled: input.coverageEnabled ?? true, // on by default; false disables the asset coverage feature
+      target_kind: input.targetKind ?? "web",
       intercept_rules: input.interceptRules ?? [], // task-level asset interception rules
       credentials: input.credentials ?? [], // test accounts declared at creation; an empty password = the agent generates and records it (#3)
     }),
@@ -1295,9 +1297,9 @@ export const api = {
 
   // ---- workspaces (audit targets) ----
   workspaces: () => get<{ workspaces: Workspace[] }>("/workspaces").then((r) => arr(r.workspaces)),
-  createWorkspace: (name: string, target = "", description = "") =>
-    post<Workspace>("/workspaces", { name, target, description }),
-  updateWorkspace: (id: number, input: { name?: string; target?: string; description?: string }) =>
+  createWorkspace: (name: string, target = "", description = "", root_path = "") =>
+    post<Workspace>("/workspaces", { name, target, description, root_path }),
+  updateWorkspace: (id: number, input: { name?: string; target?: string; description?: string; root_path?: string }) =>
     patch<Workspace>(`/workspaces/${id}`, input),
   deleteWorkspace: (id: number) => del<{ deleted: number }>(`/workspaces/${id}`),
   updateConversation: (id: number, input: { title?: string; pinned?: boolean }) =>

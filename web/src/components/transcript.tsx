@@ -361,20 +361,36 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
 // ToolBlock renders ONE tool call: the command and its result bound into a single
 // row (collapsed shows the command + a status/result preview; expand shows the
 // full input AND output together). Lazy-loads both details on expand.
+function browserToolKind(name: string): "snapshot" | "action" | "" {
+  const base = name.split("__").pop() ?? name;
+  if (!base.startsWith("browser_")) return "";
+  if (base === "browser_snapshot" || base === "browser_take_screenshot") return "snapshot";
+  return "action";
+}
+
+function firstBrowserImage(text: string): string | undefined {
+  const data = text.match(/data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/);
+  if (data && data[0].length <= 200_000) return data[0];
+  const md = text.match(/!\[[^\]]*]\((https?:\/\/[^)\s]+)\)/);
+  return md?.[1];
+}
+
 function ToolBlock({
   group,
   getDetail,
   showWorker,
   focused = false,
+  onFocusBrowser,
 }: {
   group: Extract<Group, { type: "tool" }>;
   getDetail: (seq: number) => Promise<string>;
   showWorker?: boolean;
   focused?: boolean;
+  onFocusBrowser?: () => void;
 }) {
   const [open, setOpen] = React.useState(focused);
   const targetRef = React.useRef<HTMLElement>(null);
-  const [detail, setDetail] = React.useState<{ text: string; bashExit127: boolean } | null>(null);
+  const [detail, setDetail] = React.useState<{ text: string; bashExit127: boolean; image?: string } | null>(null);
   // what we last loaded, keyed by the underlying step seqs. When the tool result
   // arrives after we expanded mid-run (command only), this key changes and the
   // effect below re-fetches — so the output shows up instead of being cached out.
@@ -382,6 +398,8 @@ function ToolBlock({
   const { use, result } = group;
   const rawToolName = use?.tool || result?.tool || "";
   const toolName = rawToolName || "Tool";
+  const browserKind = browserToolKind(rawToolName);
+  const compactSnapshot = browserKind === "snapshot" && !!onFocusBrowser;
   const ToolIcon = toolName === "Bash" ? Terminal : Wrench;
   const running = !result;
   const ok = !!result && !result.is_error;
@@ -413,10 +431,14 @@ function ToolBlock({
     ).then((parts) => {
       if (!live) return;
       const resultText = result ? parts[parts.length - 1] : undefined;
+      const joined = parts.join("\n");
       setDetail({
-        text: segs
-          .map((x, i) => `[${x.label}]\n${x.command ? toolInputText(toolName, parts[i]) : parts[i]}`)
-          .join("\n\n"),
+        text: compactSnapshot
+          ? ""
+          : segs
+              .map((x, i) => `[${x.label}]\n${x.command ? toolInputText(toolName, parts[i]) : parts[i]}`)
+              .join("\n\n"),
+        image: compactSnapshot ? firstBrowserImage(joined) : undefined,
         bashExit127:
           toolName === "Bash" &&
           result?.is_error === true &&
@@ -428,7 +450,7 @@ function ToolBlock({
     return () => {
       live = false;
     };
-  }, [open, detailKey, use, result, getDetail, toolName]);
+  }, [open, detailKey, use, result, getDetail, toolName, compactSnapshot]);
 
   const scrolledRef = React.useRef(false);
   React.useEffect(() => {
@@ -492,7 +514,27 @@ function ToolBlock({
           {t("Bash reported exit code 127. Check whether the command or its interpreter is available in this runtime.")}
         </p>
       )}
-      {open && (
+      {browserKind && onFocusBrowser && (
+        <button
+          type="button"
+          className="ml-7 mb-1 text-sky-600 hover:underline dark:text-sky-400"
+          onClick={onFocusBrowser}
+        >
+          {t("View the page")}
+        </button>
+      )}
+      {open && compactSnapshot && (
+        <div className="ml-7 mb-1 flex flex-col items-start gap-1">
+          {detail?.image && (
+            <button type="button" onClick={onFocusBrowser} className="max-w-full">
+              {/* biome-ignore lint/performance/noImgElement: a tool result may carry one small screenshot */}
+              <img src={detail.image} alt="" className="max-h-24 max-w-full rounded border" />
+            </button>
+          )}
+          <p className="text-muted-foreground">{t("The page structure stays on the live view.")}</p>
+        </div>
+      )}
+      {open && !compactSnapshot && (
         <pre className="ml-7 mb-1 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2 font-mono text-[11px] leading-relaxed">
           {detail?.text ?? t("Loading…")}
         </pre>
@@ -631,7 +673,11 @@ function UserRow({
   }, [inView, step.seq, getDetail, step.summary, inline]);
   const { text, attachments, targetDerivedHosts } = parseUserBody(full ?? step.summary);
   return (
-    <div ref={ref} className="mt-3 mb-2 flex min-w-0 justify-end gap-2">
+    <div
+      ref={ref}
+      data-turn={intent ? undefined : step.seq}
+      className="mt-3 mb-2 flex min-w-0 justify-end gap-2"
+    >
       <div className="flex min-w-0 max-w-[85%] flex-col items-end gap-1.5">
         {targetDerivedHosts && targetDerivedHosts.length > 0 && (
           <span
@@ -719,12 +765,14 @@ function ExecView({
   chat,
   fetchDetail,
   focusedSeq,
+  onFocusBrowser,
 }: {
   activity: Activity[];
   taskId?: string;
   chat?: boolean;
   fetchDetail?: (seq: number) => Promise<string>;
   focusedSeq?: number;
+  onFocusBrowser?: () => void;
 }) {
   const showWorker = new Set(activity.map((a) => a.worker)).size > 1;
   // default detail fetcher: the task-scoped activity endpoint. The chat page passes
@@ -753,6 +801,7 @@ function ExecView({
             getDetail={getDetail}
             showWorker={showWorker}
             focused={focusedSeq != null && g.use?.seq === focusedSeq}
+            onFocusBrowser={onFocusBrowser}
           />
         ) : g.type === "intercept" ? (
           <InterceptCard key={"ic" + g.key} step={g.step} getDetail={getDetail} />
@@ -774,6 +823,7 @@ export function Transcript({
   chat,
   fetchDetail,
   focusedSeq,
+  onFocusBrowser,
 }: {
   activity: Activity[];
   live?: boolean;
@@ -781,6 +831,7 @@ export function Transcript({
   chat?: boolean;
   fetchDetail?: (seq: number) => Promise<string>;
   focusedSeq?: number;
+  onFocusBrowser?: () => void;
 }) {
   const transcriptRef = React.useRef<HTMLDivElement>(null);
   const [focusPadding, setFocusPadding] = React.useState(0);
@@ -803,7 +854,14 @@ export function Transcript({
       className="flex flex-col gap-1"
       style={focusPadding ? { paddingBlock: focusPadding } : undefined}
     >
-      <ExecView activity={activity} taskId={taskId} chat={chat} fetchDetail={fetchDetail} focusedSeq={focusedSeq} />
+      <ExecView
+        activity={activity}
+        taskId={taskId}
+        chat={chat}
+        fetchDetail={fetchDetail}
+        focusedSeq={focusedSeq}
+        onFocusBrowser={onFocusBrowser}
+      />
       {live && (
         <div className="flex items-center gap-2 pl-2 pt-1 text-xs text-muted-foreground">
           <span className="flex gap-1">
