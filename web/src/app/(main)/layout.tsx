@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 import * as React from "react";
+import { usePathname } from "next/navigation";
 
 import { AppSidebar } from "@/app/(main)/_components/sidebar/app-sidebar";
 import { FirstRunKeyDialog } from "@/components/first-run-key-dialog";
@@ -31,6 +32,12 @@ function readPref<T extends string>(key: string, allowed: readonly T[], fallback
 }
 
 export default function Layout({ children }: Readonly<{ children: ReactNode }>) {
+  const pathname = usePathname();
+  // The chat workspace is a multi-pane surface (conversation list + thread +
+  // docked browser) that must sit flush against the sidebar and the viewport.
+  // The centered content preference would wrap it in max-w-screen-2xl and leave
+  // dead gutters on both sides, so /chat always spans the available width.
+  const flushContent = (pathname ?? "").replace(/\/+$/, "") === "/chat";
   // Client-side auth gate — replaces the Next proxy/middleware that static export
   // disables. No token → bounce to /login; render nothing until confirmed so no
   // protected UI (or its API calls) flashes for a logged-out visitor.
@@ -92,9 +99,11 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
       <AppSidebar variant={variant} collapsible={collapsible} />
       <SidebarInset
         className={cn(
-          "[html[data-content-layout=centered]_&>*]:mx-auto",
-          "[html[data-content-layout=centered]_&>*]:w-full",
-          "[html[data-content-layout=centered]_&>*]:max-w-screen-2xl",
+          !flushContent && [
+            "[html[data-content-layout=centered]_&>*]:mx-auto",
+            "[html[data-content-layout=centered]_&>*]:w-full",
+            "[html[data-content-layout=centered]_&>*]:max-w-screen-2xl",
+          ],
           "peer-data-[variant=inset]:border",
           "[--dashboard-header-height:--spacing(12)]",
           "min-w-0 overflow-x-hidden",

@@ -15,6 +15,8 @@ import {
   ListChecksIcon,
   Loader2Icon,
   MoreHorizontalIcon,
+  PanelLeftClose,
+  PanelLeftOpen,
   PaperclipIcon,
   PencilIcon,
   PinIcon,
@@ -95,6 +97,10 @@ const CONVERSATION_LIST_PAGE = 100;
 // rail looks the same after a reload; unknown keys are harmless (a deleted agent
 // simply never renders a group again).
 const COLLAPSED_AGENTS_KEY = "artex.chat.collapsed-agents";
+// Whether the conversation list column is folded away so the chat pane can use
+// the whole width. Persisted like the agent groups above.
+const CONVERSATION_LIST_COLLAPSED_KEY = "artex.chat.conversation-list-collapsed";
+const CONVERSATION_LIST_ID = "chat-conversation-list";
 // The conversation that was open when the user last left the chat page. The
 // sidebar links to a bare /chat, so without this, coming back from another page
 // always lands on the empty draft view. A ?c= in the URL takes precedence.
@@ -412,12 +418,16 @@ function DraftChat({
   defaultAgentKey = null,
   workspaceId = null,
   onStarted,
+  listToggle,
 }: {
   agents: Agent[];
   profiles: LLMProfile[];
   defaultAgentKey?: string | null;
   workspaceId?: number | null;
   onStarted: (c: Conversation, pending?: { input?: string; attachments?: ChatAttachment[] }) => void;
+  // Rendered at the top-left of the pane while the conversation list is
+  // collapsed, so the list can be brought back from here.
+  listToggle?: React.ReactNode;
 }) {
   const [agentKey, setAgentKey] = React.useState(() => resolveDraftAgentKey("", agents, defaultAgentKey, true));
   const [llmProfileId, setLlmProfileId] = React.useState<number | null>(null);
@@ -495,6 +505,7 @@ function DraftChat({
 
   return (
     <>
+      {listToggle && <div className="flex shrink-0 items-center px-2 pt-2">{listToggle}</div>}
       {/* empty / landing state fills the panel */}
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-4 text-center">
         <div className="bg-primary/10 flex size-12 items-center justify-center rounded-full">
@@ -628,6 +639,7 @@ function ChatView({
   initial,
   onTitleMaybeChanged,
   onConvUpdated,
+  listToggle,
 }: {
   conv: Conversation;
   agents: Agent[];
@@ -637,6 +649,8 @@ function ChatView({
   initial?: { input?: string; attachments?: ChatAttachment[] };
   onTitleMaybeChanged: () => void;
   onConvUpdated: () => void;
+  // Rendered at the start of the header while the conversation list is collapsed.
+  listToggle?: React.ReactNode;
 }) {
   const approvalFocus = useApprovalFocus({ conversationId: conv.id });
   const [messages, setMessages] = React.useState<Activity[]>([]);
@@ -979,6 +993,7 @@ function ChatView({
           <div className="flex h-full min-h-0 min-w-0 flex-col">
             {/* header: which agent + live + token meta */}
             <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2.5">
+              {listToggle}
               <Bot className="text-muted-foreground size-4 shrink-0" />
               <span className="min-w-0 max-w-48 truncate text-sm font-medium">{agent?.name ?? conv.agent_key}</span>
               <span className="text-muted-foreground hidden shrink-0 font-mono text-xs sm:inline">
@@ -1419,6 +1434,8 @@ export default function ChatPage() {
   // Collapsed agent groups. Hydrated from localStorage after mount (not a lazy
   // useState init) so the server and client render the same first pass.
   const [collapsedAgents, setCollapsedAgents] = React.useState<Set<string>>(() => new Set());
+  // Conversation list column folded away (hydrated after mount, same reason).
+  const [listCollapsed, setListCollapsed] = React.useState(false);
   // Pending text + uploaded attachments handed off from a draft that created a
   // conversation via the paperclip, keyed by the new conversation id (consumed once
   // by ChatView on mount; ids never repeat, so leftover entries are harmless).
@@ -1622,6 +1639,34 @@ export default function ChatPage() {
       return next;
     });
   }, []);
+
+  React.useEffect(() => {
+    if (getLocalStorageValue(CONVERSATION_LIST_COLLAPSED_KEY) === "1") setListCollapsed(true);
+  }, []);
+
+  const toggleConversationList = React.useCallback(() => {
+    setListCollapsed((current) => {
+      const next = !current;
+      setLocalStorageValue(CONVERSATION_LIST_COLLAPSED_KEY, next ? "1" : "0");
+      return next;
+    });
+  }, []);
+
+  const listToggle = (
+    <Button
+      type="button"
+      size="icon-sm"
+      variant="ghost"
+      className="text-muted-foreground shrink-0"
+      onClick={toggleConversationList}
+      title={listCollapsed ? t("Expand conversation list") : t("Collapse conversation list")}
+      aria-label={listCollapsed ? t("Expand conversation list") : t("Collapse conversation list")}
+      aria-expanded={!listCollapsed}
+      aria-controls={CONVERSATION_LIST_ID}
+    >
+      {listCollapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
+    </Button>
+  );
 
   React.useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -1837,13 +1882,29 @@ export default function ChatPage() {
       data-content-padding="false"
       className="flex h-[calc(100svh-3rem)] max-h-[calc(100svh-3rem)] min-h-0 min-w-0 flex-col overflow-hidden"
     >
-      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(10rem,15rem)_minmax(0,1fr)] md:grid-cols-[18rem_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)]">
+      <div
+        className={cn(
+          "grid min-h-0 min-w-0 flex-1 grid-cols-1 md:grid-rows-[minmax(0,1fr)]",
+          listCollapsed
+            ? "grid-rows-[minmax(0,1fr)] md:grid-cols-[minmax(0,1fr)]"
+            : "grid-rows-[minmax(10rem,15rem)_minmax(0,1fr)] md:grid-cols-[18rem_minmax(0,1fr)]",
+        )}
+      >
         {/* left: conversation list */}
-        <div className="bg-card flex min-h-0 flex-col overflow-hidden border-b md:border-r md:border-b-0">
+        <div
+          id={CONVERSATION_LIST_ID}
+          className={cn(
+            "bg-card min-h-0 min-w-0 flex-col overflow-hidden border-b md:border-r md:border-b-0",
+            listCollapsed ? "hidden" : "flex",
+          )}
+        >
           <div className="flex shrink-0 flex-col gap-2 border-b p-2">
-            <Button size="sm" className="w-full" onClick={() => selectConversation(null)}>
-              <PlusIcon /> {t("New conversation")}
-            </Button>
+            <div className="flex items-center gap-1">
+              <Button size="sm" className="min-w-0 flex-1" onClick={() => selectConversation(null)}>
+                <PlusIcon /> {t("New conversation")}
+              </Button>
+              {!listCollapsed && listToggle}
+            </div>
             <div className="flex items-center gap-1">
               <Select
                 value={workspaceFilter === null ? "all" : workspaceFilter === "none" ? "none" : `w:${workspaceFilter}`}
@@ -2083,6 +2144,7 @@ export default function ChatPage() {
               initial={pendingByConv[selected.id]}
               onTitleMaybeChanged={reloadConvs}
               onConvUpdated={reloadConvs}
+              listToggle={listCollapsed ? listToggle : undefined}
             />
           ) : sourceRequested ? (
             <div role="status" className="p-6 text-sm text-muted-foreground">
@@ -2094,6 +2156,7 @@ export default function ChatPage() {
               profiles={profiles}
               defaultAgentKey={null}
               workspaceId={workspaceFilter && workspaceFilter !== "none" ? Number(workspaceFilter) : null}
+              listToggle={listCollapsed ? listToggle : undefined}
               onStarted={(c, pending) => {
                 if (workspaceFilter !== null && (c.workspace_id ? String(c.workspace_id) : "none") !== workspaceFilter)
                   changeWorkspaceFilter(null);
