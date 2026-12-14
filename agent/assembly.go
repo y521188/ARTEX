@@ -23,6 +23,14 @@ type DeferredInfo struct {
 	GlobalNames     []string          // MCP names to list in the system-prompt block
 	Unlock          *actool.UnlockSet // shared call-gate; nil when no MCP tools
 	UnlockSkill     func(skillName string)
+	// DynamicDeferred indicates the returned tools include host-owned deferred
+	// access wrappers. Chat passes them through directly instead of letting the
+	// SDK add its registry-snapshot wrappers.
+	DynamicDeferred bool
+	// FinalizeDeferred runs after ToolResolve so deferred tools are first filtered
+	// and decorated by the normal binding/metering pipeline, then moved behind the
+	// host-owned dynamic registry.
+	FinalizeDeferred func([]actool.CoreTool) []actool.CoreTool
 }
 
 // ToolAugmentFunc is the ToolAugment hook. If set, it returns the EXTRA tools
@@ -83,6 +91,9 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 	// and pass through untouched, so deferred/unlock wiring stays consistent.
 	if resolve := ToolResolve(); resolve != nil {
 		out = resolve(ctx, agentKey, out)
+	}
+	if def.FinalizeDeferred != nil {
+		out = def.FinalizeDeferred(out)
 	}
 	// Tool RAG (off by default): lexical projection of the bound list; only removes.
 	out = applyToolRAG(ctx, agentKey, out, def.Deferred, bm25Score)

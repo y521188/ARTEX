@@ -242,6 +242,9 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		// On by default; ARTEX_UNTRUSTED_BOUNDARY=0 opts out: nonce-frame tool output as untrusted data.
 		UntrustedOutputBoundary: untrustedBoundaryEnabled(),
 	}
+	if def.DynamicDeferred {
+		opts.DeferredTools = nil // the host-inserted wrappers use the lazy session registry
+	}
 	if c.guard != nil {
 		opts.Hooks = c.guard.Hooks()
 	}

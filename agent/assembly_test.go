@@ -85,3 +85,29 @@ func TestAgentHooksConcurrentSwap(t *testing.T) {
 	})
 	wg.Wait()
 }
+
+func TestFinalizeDeferredRunsAfterToolResolve(t *testing.T) {
+	oldAugment, oldResolve := ToolAugment(), ToolResolve()
+	t.Cleanup(func() { SetToolAugment(oldAugment); SetToolResolve(oldResolve) })
+	var order []string
+	SetToolAugment(func(context.Context, string) ([]actool.CoreTool, DeferredInfo, func()) {
+		return []actool.CoreTool{actool.Build(actool.Spec{Name: "deferred", Schema: map[string]any{"type": "object"}})}, DeferredInfo{
+			FinalizeDeferred: func(in []actool.CoreTool) []actool.CoreTool {
+				order = append(order, "finalize")
+				if len(in) != 1 || in[0].Name() != "deferred" {
+					t.Fatalf("finalizer got %v", in)
+				}
+				return in
+			},
+		}, nil
+	})
+	SetToolResolve(func(_ context.Context, _ string, in []actool.CoreTool) []actool.CoreTool {
+		order = append(order, "resolve")
+		return in
+	})
+	out, _, cleanup := AugmentTools(context.Background(), "worker", nil)
+	cleanup()
+	if len(out) != 1 || out[0].Name() != "deferred" || len(order) != 2 || order[0] != "resolve" || order[1] != "finalize" {
+		t.Fatalf("out=%v order=%v", out, order)
+	}
+}

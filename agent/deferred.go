@@ -20,6 +20,9 @@ import (
 // block to add.
 func deferredSystem(sysText string, def DeferredInfo) (system []string, boundary int) {
 	sysText += def.FindingGuidance + def.SkillIndex
+	if def.DynamicDeferred {
+		sysText += "\n\nSome configured MCP servers are loaded on demand. Use the visible load_mcp_server tool with an exact server name when the task needs one; it only connects servers already enabled and assigned to you. Then discover tools with SearchExtraTools and invoke via ExecuteExtraTool. Do not attempt to configure or enable servers."
+	}
 	block := actool.RenderDeferredToolsBlock(def.GlobalNames)
 	if block == "" {
 		return []string{sysText}, 0

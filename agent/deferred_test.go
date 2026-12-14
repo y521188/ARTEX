@@ -50,6 +50,14 @@ func TestDeferredSystem_GatedNotInBlock(t *testing.T) {
 	}
 }
 
+func TestDeferredSystem_DynamicMCPGuidance(t *testing.T) {
+	sys, boundary := deferredSystem("SYS", DeferredInfo{DynamicDeferred: true})
+	if len(sys) != 1 || boundary != 0 || !strings.Contains(sys[0], "load_mcp_server") ||
+		!strings.Contains(sys[0], "enabled and assigned") || !strings.Contains(sys[0], "ExecuteExtraTool") {
+		t.Fatalf("dynamic MCP guidance missing or boundary changed: %v, %d", sys, boundary)
+	}
+}
+
 func TestSeedUnlockFromHistory(t *testing.T) {
 	skillCall := func(name string) llm.ContentBlock {
 		return llm.ContentBlock{Type: llm.BlockToolUse, Name: "Skill", Input: json.RawMessage(`{"name":"` + name + `"}`)}

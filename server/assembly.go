@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -51,6 +52,9 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 		serverTools := map[string][]string{} // server name → its tool names
 		var allNames, globalNames []string
 		globalSet := map[string]bool{}
+		var lazyMCPs []*db.MCPServer
+		var deferredFinalizer func([]actool.CoreTool) []actool.CoreTool
+		lazyChat := agentKey != "auto" && browserRunInfo.TaskID == 0 && strings.TrimSpace(browserRunInfo.SessionID) != ""
 		if agentKey != "auto" {
 			if names, _ := pg.AgentSkillNames(a.ID); len(names) > 0 {
 				nameSet := make(map[string]bool, len(names))
@@ -96,6 +100,13 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 				skillGated := gated[m.Name]
 				if !directVisible && !skillGated {
 					continue // neither directly visible nor referenced by a visible skill
+				}
+				// In a conversation, directly assigned MCPs can be loaded only when
+				// requested. Keep skill-gated servers and the shared browser on their
+				// existing paths; task workers still connect eagerly as before.
+				if lazyChat && directVisible && !skillGated && !isSharedBrowserMCP(m) {
+					lazyMCPs = append(lazyMCPs, m)
+					continue
 				}
 				// The browser MCP drives the shared browser the operator can watch and
 				// take over, instead of a private headless one (sharedbrowser.go).
@@ -166,7 +177,6 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 				}
 			}
 		}
-
 		// Skill meta-tool: on load, unlock the skill's MCPs and reveal their names
 		// (the ones not already in the global block).
 		if reg != nil {
@@ -208,6 +218,50 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 				}
 			}
 		}
+		if len(lazyMCPs) > 0 {
+			access := newLazyMCPAccess(pg, a.ID, lazyMCPs, allNames, extra, unlock, func(ctx context.Context, m *db.MCPServer) ([]actool.CoreTool, io.Closer, error) {
+				if sandboxBlocksStdioMCP(m) {
+					return nil, nil, fmt.Errorf("stdio MCP servers are unavailable while ARTEX_SANDBOX=required")
+				}
+				cl, err := connectMCP(ctx, m, priv)
+				if err != nil {
+					_ = pg.UpdateMCPHealth(m.ID, false, "connect: "+err.Error())
+					return nil, nil, err
+				}
+				ts, err := cl.Tools(ctx)
+				if err != nil {
+					_ = cl.Close()
+					_ = pg.UpdateMCPHealth(m.ID, false, "tools/list: "+err.Error())
+					return nil, nil, err
+				}
+				_ = pg.UpdateMCPHealth(m.ID, true, "")
+				out := make([]actool.CoreTool, 0, len(ts))
+				for _, t := range ts {
+					out = append(out, agent.DecorateTool(t, t.Description()+mcpUntrustedNote, nil))
+				}
+				return out, cl, nil
+			})
+			deferredSet := map[string]bool{}
+			for _, name := range allNames {
+				deferredSet[name] = true
+			}
+			extra = append(extra, access.tools()...)
+			closers = append(closers, access)
+			defFinalize := func(tools []actool.CoreTool) []actool.CoreTool {
+				var deferred []actool.CoreTool
+				visible := tools[:0]
+				for _, t := range tools {
+					if deferredSet[t.Name()] {
+						deferred = append(deferred, t)
+						continue
+					}
+					visible = append(visible, t)
+				}
+				access.setDeferredTools(deferred)
+				return append(visible, access.tools()...)
+			}
+			deferredFinalizer = defFinalize
+		}
 
 		cleanup := func() {
 			for _, c := range closers {
@@ -227,11 +281,13 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 			}
 		}
 		def := agent.DeferredInfo{
-			Deferred:    allNames,
-			GlobalNames: globalNames,
-			Unlock:      unlock,
-			UnlockSkill: unlockSkill,
-			SkillIndex:  agent.SkillIndexBlock(skillNames),
+			Deferred:         allNames,
+			GlobalNames:      globalNames,
+			Unlock:           unlock,
+			UnlockSkill:      unlockSkill,
+			SkillIndex:       agent.SkillIndexBlock(skillNames),
+			DynamicDeferred:  len(lazyMCPs) > 0,
+			FinalizeDeferred: deferredFinalizer,
 		}
 		return extra, def, cleanup
 	})
