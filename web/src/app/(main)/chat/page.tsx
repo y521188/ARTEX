@@ -2147,8 +2147,11 @@ export default function ChatPage() {
               listToggle={listCollapsed ? listToggle : undefined}
             />
           ) : sourceRequested ? (
-            <div role="status" className="p-6 text-sm text-muted-foreground">
-              {convsLoaded ? t("The conversation has been deleted") : t("Loading the conversation…")}
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+              {listCollapsed && <div className="flex shrink-0 items-center px-2 pt-2">{listToggle}</div>}
+              <div role="status" className="p-6 text-sm text-muted-foreground">
+                {convsLoaded ? t("The conversation has been deleted") : t("Loading the conversation…")}
+              </div>
             </div>
           ) : (
             <DraftChat
