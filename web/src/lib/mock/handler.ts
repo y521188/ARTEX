@@ -1022,16 +1022,6 @@ export async function mockHandle<T>(method: string, rawPath: string, body?: Body
 function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Record<string, unknown>): unknown {
   const task = q.get("task") ?? undefined;
 
-  if (path === "/encyclopedia" && m === "GET") {
-    const zh = q.get("lang") === "zh";
-    if (q.has("q") && !/moon|月球/i.test(q.get("q") ?? "")) return [];
-    return [{
-      pageid: 19331, lastrevid: q.has("ids") ? 11 : 10,
-      title: zh ? "月球" : "Moon",
-      extract: zh ? "月球是地球唯一的天然卫星。" : "The Moon is Earth's only natural satellite.",
-      revisions: [{ timestamp: "2026-12-12T17:00:00Z" }],
-    }];
-  }
   if (path === "/health" && m === "GET") {
     return { ok: true, service: "artex", version: packageJson.version };
   }
