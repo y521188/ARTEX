@@ -147,7 +147,7 @@ export function useSharedBrowser() {
     (action: SharedBrowserAction, target?: string) => run(() => api.browserControl(action, target)),
     [run],
   );
-  const start = React.useCallback(() => run(() => api.browserStart()), [run]);
+  const start = React.useCallback((sessionId?: string) => run(() => api.browserStart(sessionId)), [run]);
 
   const queue = React.useRef<SharedBrowserInput[]>([]);
   const flushTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -178,6 +178,7 @@ export function ChatBrowserBar({
   paneOpen,
   onTogglePane,
   compact,
+  sessionId,
 }: {
   session: SharedBrowserSession;
   conversationId: number;
@@ -185,6 +186,7 @@ export function ChatBrowserBar({
   paneOpen?: boolean;
   onTogglePane?: () => void;
   compact?: boolean;
+  sessionId?: string;
 }) {
   const relation = browserRelation(session.status, conversationId, session.mock);
   const ours = session.status.profile_scope === `session-conv-${conversationId}`;
@@ -219,7 +221,7 @@ export function ChatBrowserBar({
           disabled={session.busy}
           onClick={() => {
             open();
-            void session.start();
+            void session.start(sessionId);
           }}
         >
           {session.busy ? <Loader2Icon className="size-3.5 animate-spin" /> : <PlayIcon className="size-3.5" />}

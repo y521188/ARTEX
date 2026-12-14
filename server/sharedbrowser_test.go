@@ -503,6 +503,32 @@ func TestAgentGateLeaseAndOperator(t *testing.T) {
 	}
 }
 
+func TestAgentGateBroadcastsFirstLease(t *testing.T) {
+	b := fakeRunning()
+	ch, cancel := b.Subscribe()
+	defer cancel()
+	// Subscribe immediately sends the baseline status; drain it before the lease.
+	<-ch
+	if got := b.AgentGate(context.Background(), "chat/1", "Chat · 1", "browser_snapshot"); got != "" {
+		t.Fatalf("first read-only call refused: %s", got)
+	}
+	select {
+	case raw := <-ch:
+		var ev struct {
+			Type   string              `json:"type"`
+			Status SharedBrowserStatus `json:"status"`
+		}
+		if err := json.Unmarshal(raw, &ev); err != nil {
+			t.Fatal(err)
+		}
+		if ev.Type != "status" || ev.Status.Agent != "Chat · 1" {
+			t.Fatalf("lease event = %#v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("first lease did not broadcast status")
+	}
+}
+
 func TestAskOperatorHoldsTheBrowser(t *testing.T) {
 	ctx := context.Background()
 	b := fakeRunning()

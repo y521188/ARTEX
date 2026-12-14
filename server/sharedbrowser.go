@@ -1110,8 +1110,14 @@ func (b *sharedBrowser) AgentGate(ctx context.Context, holder, label, tool strin
 		b.mu.Unlock()
 		return fmt.Sprintf("The shared browser is in use by another agent run (%s). Continue with work that does not need the browser and try again in a minute or two; do not loop on this call.", other)
 	}
+	changed := b.lease.holder != holder || !b.lease.activeLocked(now) || b.lease.label != label
 	b.lease = sbLease{holder: holder, label: label, last: now}
 	b.mu.Unlock()
+	if changed {
+		// The live view should show the handoff as soon as the first browser tool
+		// acquires the lease, even when that tool only reads a snapshot.
+		b.broadcastStatus()
+	}
 
 	if browserToolIsReadOnly(tool) {
 		return ""

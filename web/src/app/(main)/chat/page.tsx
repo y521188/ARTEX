@@ -942,16 +942,42 @@ function ChatView({
   const ours = browser.status.profile_scope === `session-conv-${conv.id}`;
   const captchaHere = Boolean(browser.status.captcha) && ours;
   const drivingHere = ours && !!browser.status.agent;
+  const browserSessionHere = ours && running;
+  const browserStart = browser.start;
+  const browserKnown = browser.known;
+  const browserEnabled = browser.status.enabled;
+  const browserRunning = browser.status.running;
+  const browserMock = browser.mock;
+  const startedForRun = React.useRef<string | null>(null);
   const seenConv = React.useRef(conv.id);
   React.useEffect(() => {
     if (seenConv.current === conv.id) return;
     seenConv.current = conv.id;
+    startedForRun.current = null;
     setOpenByConv((prev) => ({ ...prev, [conv.id]: false }));
   }, [conv.id]);
   React.useEffect(() => {
     if (!captchaHere && !drivingHere) return;
     setOpenByConv((prev) => (prev[conv.id] ? prev : { ...prev, [conv.id]: true }));
   }, [captchaHere, drivingHere, conv.id]);
+  // ZCode-style handoff: once this conversation starts an agent run, start the
+  // session-scoped visible browser before the first browser tool call. The
+  // agent and operator therefore share the same profile/cookies from the start.
+  React.useEffect(() => {
+    if (!running) {
+      startedForRun.current = null;
+      return;
+    }
+    if (browserMock || !browserKnown || !browserEnabled || browserRunning) return;
+    const key = `conv-${conv.id}`;
+    if (startedForRun.current === key) return;
+    startedForRun.current = key;
+    void browserStart(key);
+  }, [browserEnabled, browserKnown, browserMock, browserRunning, browserStart, conv.id, running]);
+  React.useEffect(() => {
+    if (!browserSessionHere) return;
+    setOpenByConv((prev) => (prev[conv.id] ? prev : { ...prev, [conv.id]: true }));
+  }, [browserSessionHere, conv.id]);
   const browserReady = browser.known && browser.status.enabled;
   const browserOpen = browserReady && !!openByConv[conv.id];
   const showBrowserPane = () => setOpenByConv((prev) => ({ ...prev, [conv.id]: true }));
@@ -1016,6 +1042,7 @@ function ChatView({
                   paneOpen={browserOpen}
                   onOpenPane={showBrowserPane}
                   onTogglePane={() => setOpenByConv((prev) => ({ ...prev, [conv.id]: !prev[conv.id] }))}
+                  sessionId={`conv-${conv.id}`}
                   compact
                 />
               )}
